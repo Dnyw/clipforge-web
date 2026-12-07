@@ -238,7 +238,7 @@ export default function App() {
     setAiMessage('Mengekstrak sampel audio secara lokal…')
     try {
       const sampleDuration = Math.min(12, duration)
-      const sampleCount = Math.min(8, Math.max(2, Math.ceil(duration / 300)))
+      const sampleCount = Math.min(8, Math.max(2, Math.ceil(duration / 120)))
       const segments: { startSeconds: number; durationSeconds: number; data: string; frames: { offsetSeconds: number; data: string }[] }[] = []
       for (let index = 0; index < sampleCount; index++) {
         const sampleStart = duration <= sampleDuration ? 0 : (duration - sampleDuration) * index / (sampleCount - 1)
