@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { FFmpeg } from '@ffmpeg/ffmpeg'
-import { fetchFile, toBlobURL } from '@ffmpeg/util'
-import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, LoaderCircle, Film, Clock3, AlertCircle } from 'lucide-react'
-
-const CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm'
+import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
 
 function timeLabel(value: number) {
   if (!Number.isFinite(value)) return '00:00'
@@ -13,9 +9,20 @@ function timeLabel(value: number) {
     .map(v => String(v).padStart(2, '0')).join(':')
 }
 
+function supportedRecordingType() {
+  if (typeof MediaRecorder === 'undefined') return ''
+  const candidates = [
+    'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ]
+  return candidates.find(type => MediaRecorder.isTypeSupported(type)) || ''
+}
+
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null)
-  const ffmpegRef = useRef<FFmpeg | null>(null)
   const [file, setFile] = useState<File | null>(null)
   const [videoUrl, setVideoUrl] = useState('')
   const [duration, setDuration] = useState(0)
@@ -25,7 +32,7 @@ export default function App() {
   const [progress, setProgress] = useState(0)
   const [message, setMessage] = useState('')
   const [exportUrl, setExportUrl] = useState('')
-  const [ffmpegReady, setFfmpegReady] = useState(false)
+  const [exportName, setExportName] = useState('')
 
   useEffect(() => () => {
     if (videoUrl) URL.revokeObjectURL(videoUrl)
@@ -40,55 +47,103 @@ export default function App() {
     setFile(next)
     setVideoUrl(URL.createObjectURL(next))
     setExportUrl('')
-    setMessage('')
+    setExportName('')
+    setDuration(0)
+    setMessage('Video dipilih. Browser sedang membaca informasi durasi…')
     setStart(0)
     setEnd(30)
   }
 
-  async function loadEngine() {
-    if (ffmpegRef.current?.loaded) return ffmpegRef.current
-    const ffmpeg = new FFmpeg()
-    ffmpeg.on('progress', ({ progress: p }) => setProgress(Math.min(100, Math.round(p * 100))))
-    ffmpeg.on('log', ({ message: log }) => {
-      if (log.includes('error')) setMessage(log.slice(-180))
-    })
-    setMessage('Memuat mesin video FFmpeg… pertama kali perlu mengunduh komponen sekitar puluhan MB.')
-    await ffmpeg.load({
-      coreURL: await toBlobURL(`${CORE}/ffmpeg-core.js`, 'text/javascript'),
-      wasmURL: await toBlobURL(`${CORE}/ffmpeg-core.wasm`, 'application/wasm'),
-    })
-    ffmpegRef.current = ffmpeg
-    setFfmpegReady(true)
-    return ffmpeg
-  }
-
   async function exportClip() {
-    if (!file) return
+    const video = videoRef.current
+    if (!file || !video) return
     const length = end - start
     if (length <= 0 || length > 180) {
       setMessage('Durasi klip harus lebih dari 0 dan maksimal 180 detik.')
       return
     }
+    const captureStream = (video as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream
+    if (!captureStream) {
+      setMessage('Browser ini belum mendukung perekaman video langsung. Coba Chrome versi terbaru.')
+      return
+    }
+    const mimeType = supportedRecordingType()
+    if (!mimeType) {
+      setMessage('Browser tidak menyediakan format rekaman yang didukung.')
+      return
+    }
+
     setLoading(true)
     setProgress(0)
     setExportUrl('')
+    setMessage('Menyiapkan rekaman klip…')
+    const oldControls = video.controls
+    const oldTime = video.currentTime
     try {
-      const ffmpeg = await loadEngine()
-      const inputName = 'source-video'
-      await ffmpeg.writeFile(inputName, await fetchFile(file))
-      setMessage('Memotong video…')
-      await ffmpeg.exec([
-        '-ss', String(start), '-i', inputName, '-t', String(length),
-        '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-avoid_negative_ts', 'make_zero',
-        '-movflags', '+faststart', 'clipforge-output.mp4',
-      ])
-      const data = await ffmpeg.readFile('clipforge-output.mp4')
-      const url = URL.createObjectURL(new Blob([data], { type: 'video/mp4' }))
-      setExportUrl(url)
-      setMessage('Klip berhasil dibuat. Periksa hasilnya sebelum menyimpan.')
+      video.pause()
+      video.controls = false
+      if (Math.abs(video.currentTime - start) > 0.05) {
+        await new Promise<void>((resolve, reject) => {
+          const onSeeked = () => { cleanup(); resolve() }
+          const onError = () => { cleanup(); reject(new Error('Gagal berpindah ke titik awal klip.')) }
+          const cleanup = () => {
+            video.removeEventListener('seeked', onSeeked)
+            video.removeEventListener('error', onError)
+          }
+          video.addEventListener('seeked', onSeeked, { once: true })
+          video.addEventListener('error', onError, { once: true })
+          video.currentTime = start
+        })
+      }
+
+      const stream = captureStream.call(video)
+      if (!stream.getVideoTracks().length) throw new Error('Browser tidak berhasil menangkap video.')
+      const recorder = new MediaRecorder(stream, { mimeType })
+      const chunks: BlobPart[] = []
+      const recorded = new Promise<Blob>((resolve, reject) => {
+        recorder.ondataavailable = event => {
+          if (event.data.size > 0) chunks.push(event.data)
+        }
+        recorder.onerror = () => reject(new Error('Perekaman terhenti. Coba ulangi klip.'))
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || mimeType }))
+      })
+
+      recorder.start(500)
+      await video.play()
+      setMessage('Merekam bagian yang dipilih secara langsung…')
+      await new Promise<void>((resolve, reject) => {
+        const check = () => {
+          const elapsed = Math.max(0, video.currentTime - start)
+          setProgress(Math.min(99, Math.round((elapsed / length) * 100)))
+          if (video.currentTime >= end || video.ended) {
+            clearInterval(timer)
+            if (recorder.state === 'recording') recorder.stop()
+            video.pause()
+            resolve()
+          } else if (video.paused) {
+            clearInterval(timer)
+            if (recorder.state === 'recording') recorder.stop()
+            reject(new Error('Pemutaran video terhenti sebelum klip selesai. Coba ulangi atau pilih bagian lain.'))
+          }
+        }
+        const timer = window.setInterval(check, 100)
+        check()
+      })
+      const blob = await recorded
+      if (!blob.size) throw new Error('Hasil rekaman kosong. Browser mungkin tidak mendukung format ini.')
+      const ext = blob.type.includes('mp4') ? 'mp4' : 'webm'
+      setExportName(`clipforge-${Date.now()}.${ext}`)
+      setExportUrl(URL.createObjectURL(blob))
+      setProgress(100)
+      setMessage(ext === 'mp4'
+        ? 'Klip berhasil direkam sebagai MP4. Periksa hasilnya sebelum menyimpan.'
+        : 'Klip berhasil direkam sebagai WebM. Browser ini belum mendukung export MP4 langsung.')
     } catch (error) {
       setMessage(`Export gagal: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
+      video.pause()
+      video.controls = oldControls
+      try { video.currentTime = Math.min(oldTime, Math.max(0, duration - 0.1)) } catch {}
       setLoading(false)
     }
   }
@@ -118,15 +173,20 @@ export default function App() {
         <input type="file" accept="video/*" onChange={e => chooseFile(e.target.files?.[0])}/>
         <div className="upload-icon"><Upload size={23}/></div>
         <b>{file ? file.name : 'Pilih video dari perangkat'}</b>
-        <span>{file ? 'Pilih file lain untuk mengganti' : 'Ketuk untuk membuka galeri atau file manager'}</span>
+        <span>{file ? `${(file.size / (1024 * 1024)).toFixed(0)} MB · Pilih file lain untuk mengganti` : 'Ketuk untuk membuka galeri atau file manager'}</span>
       </label>
 
       {videoUrl && <div className="editor">
-        <div className="section-heading"><div><span className="step">02</span><h2>Preview & trim</h2></div><span className="muted">{timeLabel(duration)}</span></div>
-        <div className="video-frame"><video ref={videoRef} src={videoUrl} controls playsInline onLoadedMetadata={e => {
+        <div className="section-heading"><div><span className="step">02</span><h2>Preview & trim</h2></div><span className="muted">{duration ? timeLabel(duration) : 'Membaca durasi…'}</span></div>
+        <div className="video-frame"><video ref={videoRef} src={videoUrl} controls playsInline preload="metadata" onLoadedMetadata={e => {
           const d = e.currentTarget.duration
-          setDuration(d); setEnd(Math.min(30, d))
-        }}/></div>
+          if (Number.isFinite(d) && d > 0) {
+            setDuration(d); setEnd(Math.min(30, d))
+            setMessage('Video siap. Pilih bagian yang ingin dipotong.')
+          } else {
+            setMessage('Durasi video tidak terbaca. Coba buka file MP4 lain atau periksa codec video.')
+          }
+        }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec yang tidak didukung Chrome, meskipun dapat diputar di Galeri.')}/></div>
         <div className="trim-card">
           <div className="trim-title"><Scissors size={17}/><b>Clip range</b><span>{timeLabel(end-start)} selected</span></div>
           <div className="range-row"><label>Mulai <strong>{timeLabel(start)}</strong></label><input type="range" min="0" max={Math.max(1, duration)} step=".1" value={start} onChange={e => clampStart(Number(e.target.value))}/></div>
@@ -135,11 +195,11 @@ export default function App() {
             <label>Start (detik)<input type="number" min="0" max={duration} value={start} onChange={e => clampStart(Number(e.target.value))}/></label>
             <label>End (detik)<input type="number" min="0" max={duration} value={end} onChange={e => clampEnd(Number(e.target.value))}/></label>
           </div>
-          <button className="primary" onClick={exportClip} disabled={loading || !duration}><Scissors size={17}/>{loading ? 'Memproses video…' : 'Export clip MP4'}</button>
+          <button className="primary" onClick={exportClip} disabled={loading || !duration}><Scissors size={17}/>{loading ? 'Merekam klip…' : 'Export clip'}</button>
           {loading && <div className="progress"><div style={{width: `${progress}%`}}/></div>}
-          {exportUrl && <div className="result"><video src={exportUrl} controls playsInline/><a className="download" href={exportUrl} download={`clipforge-${Date.now()}.mp4`}><Download size={17}/> Simpan MP4</a></div>}
+          {exportUrl && <div className="result"><video src={exportUrl} controls playsInline/><a className="download" href={exportUrl} download={exportName}><Download size={17}/> Simpan {exportName.endsWith('.mp4') ? 'MP4' : 'WebM'}</a></div>}
           {message && <p className="notice"><AlertCircle size={15}/>{message}</p>}
-          {ffmpegReady && <p className="engine-ready">FFmpeg siap digunakan di sesi ini.</p>}
+          <p className="engine-ready">Mode hemat memori: merekam hanya bagian klip yang dipilih, tanpa memuat seluruh file ke FFmpeg.</p>
         </div>
       </div>}
 
