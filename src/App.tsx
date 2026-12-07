@@ -1,0 +1,161 @@
+import { useEffect, useRef, useState } from 'react'
+import { FFmpeg } from '@ffmpeg/ffmpeg'
+import { fetchFile, toBlobURL } from '@ffmpeg/util'
+import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, LoaderCircle, Film, Clock3, AlertCircle } from 'lucide-react'
+
+const CORE = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd'
+
+function timeLabel(value: number) {
+  if (!Number.isFinite(value)) return '00:00'
+  const s = Math.max(0, Math.floor(value))
+  return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60]
+    .filter((v, i) => i === 0 || v > 0 || (i === 2 && s >= 3600))
+    .map(v => String(v).padStart(2, '0')).join(':')
+}
+
+export default function App() {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const ffmpegRef = useRef<FFmpeg | null>(null)
+  const [file, setFile] = useState<File | null>(null)
+  const [videoUrl, setVideoUrl] = useState('')
+  const [duration, setDuration] = useState(0)
+  const [start, setStart] = useState(0)
+  const [end, setEnd] = useState(30)
+  const [loading, setLoading] = useState(false)
+  const [progress, setProgress] = useState(0)
+  const [message, setMessage] = useState('')
+  const [exportUrl, setExportUrl] = useState('')
+  const [ffmpegReady, setFfmpegReady] = useState(false)
+
+  useEffect(() => () => {
+    if (videoUrl) URL.revokeObjectURL(videoUrl)
+    if (exportUrl) URL.revokeObjectURL(exportUrl)
+  }, [videoUrl, exportUrl])
+
+  function chooseFile(next: File | undefined) {
+    if (!next || !next.type.startsWith('video/')) {
+      setMessage('Pilih file video yang didukung browser.')
+      return
+    }
+    setFile(next)
+    setVideoUrl(URL.createObjectURL(next))
+    setExportUrl('')
+    setMessage('')
+    setStart(0)
+    setEnd(30)
+  }
+
+  async function loadEngine() {
+    if (ffmpegRef.current?.loaded) return ffmpegRef.current
+    const ffmpeg = new FFmpeg()
+    ffmpeg.on('progress', ({ progress: p }) => setProgress(Math.min(100, Math.round(p * 100))))
+    ffmpeg.on('log', ({ message: log }) => {
+      if (log.includes('error')) setMessage(log.slice(-180))
+    })
+    setMessage('Memuat mesin video FFmpeg… pertama kali perlu mengunduh komponen sekitar puluhan MB.')
+    await ffmpeg.load({
+      coreURL: await toBlobURL(`${CORE}/ffmpeg-core.js`, 'text/javascript'),
+      wasmURL: await toBlobURL(`${CORE}/ffmpeg-core.wasm`, 'application/wasm'),
+    })
+    ffmpegRef.current = ffmpeg
+    setFfmpegReady(true)
+    return ffmpeg
+  }
+
+  async function exportClip() {
+    if (!file) return
+    const length = end - start
+    if (length <= 0 || length > 180) {
+      setMessage('Durasi klip harus lebih dari 0 dan maksimal 180 detik.')
+      return
+    }
+    setLoading(true)
+    setProgress(0)
+    setExportUrl('')
+    try {
+      const ffmpeg = await loadEngine()
+      const inputName = 'source-video'
+      await ffmpeg.writeFile(inputName, await fetchFile(file))
+      setMessage('Memotong video…')
+      await ffmpeg.exec([
+        '-ss', String(start), '-i', inputName, '-t', String(length),
+        '-map', '0:v:0', '-map', '0:a?', '-c', 'copy', '-avoid_negative_ts', 'make_zero',
+        '-movflags', '+faststart', 'clipforge-output.mp4',
+      ])
+      const data = await ffmpeg.readFile('clipforge-output.mp4')
+      const url = URL.createObjectURL(new Blob([data], { type: 'video/mp4' }))
+      setExportUrl(url)
+      setMessage('Klip berhasil dibuat. Periksa hasilnya sebelum menyimpan.')
+    } catch (error) {
+      setMessage(`Export gagal: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const clampStart = (v: number) => {
+    const n = Math.max(0, Math.min(v, Math.max(0, duration - 1)))
+    setStart(n)
+    if (end <= n) setEnd(Math.min(duration, n + 1))
+  }
+  const clampEnd = (v: number) => setEnd(Math.max(start + 0.5, Math.min(v, duration)))
+
+  return <main className="shell">
+    <header className="topbar">
+      <div className="brand"><div className="brand-icon"><Clapperboard size={21}/></div><div><b>ClipForge</b><small>WEB STUDIO</small></div></div>
+      <span className="local-pill"><span/> LOCAL EDITOR</span>
+    </header>
+
+    <section className="hero">
+      <div className="eyebrow"><Sparkles size={14}/> VIDEO SHORTS WORKSPACE</div>
+      <h1>Turn long videos<br/><em>into great clips.</em></h1>
+      <p>Potong video langsung di browser. File tetap diproses di perangkatmu.</p>
+    </section>
+
+    <section className="workspace">
+      <div className="section-heading"><div><span className="step">01</span><h2>Import video</h2></div><span className="muted">MP4 · MOV · WEBM</span></div>
+      <label className="dropzone">
+        <input type="file" accept="video/*" onChange={e => chooseFile(e.target.files?.[0])}/>
+        <div className="upload-icon"><Upload size={23}/></div>
+        <b>{file ? file.name : 'Pilih video dari perangkat'}</b>
+        <span>{file ? 'Pilih file lain untuk mengganti' : 'Ketuk untuk membuka galeri atau file manager'}</span>
+      </label>
+
+      {videoUrl && <div className="editor">
+        <div className="section-heading"><div><span className="step">02</span><h2>Preview & trim</h2></div><span className="muted">{timeLabel(duration)}</span></div>
+        <div className="video-frame"><video ref={videoRef} src={videoUrl} controls playsInline onLoadedMetadata={e => {
+          const d = e.currentTarget.duration
+          setDuration(d); setEnd(Math.min(30, d))
+        }}/></div>
+        <div className="trim-card">
+          <div className="trim-title"><Scissors size={17}/><b>Clip range</b><span>{timeLabel(end-start)} selected</span></div>
+          <div className="range-row"><label>Mulai <strong>{timeLabel(start)}</strong></label><input type="range" min="0" max={Math.max(1, duration)} step=".1" value={start} onChange={e => clampStart(Number(e.target.value))}/></div>
+          <div className="range-row"><label>Akhir <strong>{timeLabel(end)}</strong></label><input type="range" min={start + .5} max={Math.max(start + .5, duration)} step=".1" value={Math.min(end, Math.max(start + .5, duration))} onChange={e => clampEnd(Number(e.target.value))}/></div>
+          <div className="time-inputs">
+            <label>Start (detik)<input type="number" min="0" max={duration} value={start} onChange={e => clampStart(Number(e.target.value))}/></label>
+            <label>End (detik)<input type="number" min="0" max={duration} value={end} onChange={e => clampEnd(Number(e.target.value))}/></label>
+          </div>
+          <button className="primary" onClick={exportClip} disabled={loading || !duration}><Scissors size={17}/>{loading ? 'Memproses video…' : 'Export clip MP4'}</button>
+          {loading && <div className="progress"><div style={{width: `${progress}%`}}/></div>}
+          {exportUrl && <div className="result"><video src={exportUrl} controls playsInline/><a className="download" href={exportUrl} download={`clipforge-${Date.now()}.mp4`}><Download size={17}/> Simpan MP4</a></div>}
+          {message && <p className="notice"><AlertCircle size={15}/>{message}</p>}
+          {ffmpegReady && <p className="engine-ready">FFmpeg siap digunakan di sesi ini.</p>}
+        </div>
+      </div>}
+
+      {!videoUrl && <div className="feature-grid">
+        <div><Film/><b>Local processing</b><span>Video tidak diunggah ke server.</span></div>
+        <div><Clock3/><b>Quick trimming</b><span>Tentukan awal dan akhir klip.</span></div>
+        <div><Smartphone/><b>Mobile friendly</b><span>Dirancang untuk layar HP.</span></div>
+      </div>}
+    </section>
+
+    <section className="coming">
+      <div className="coming-head"><Sparkles size={18}/><b>AI CLIP ASSISTANT</b><span>COMING NEXT</span></div>
+      <h3>Temukan momen terbaik secara otomatis.</h3>
+      <p>Integrasi Gemini akan ditambahkan melalui API proxy agar API key tidak ditanam di browser.</p>
+      <div className="coming-items"><span><Captions size={15}/> Auto subtitle</span><span><Scissors size={15}/> Smart clip suggestions</span><span><Smartphone size={15}/> 9:16 reframing</span></div>
+    </section>
+    <footer>CLIPFORGE WEB <span>•</span> Built for creators</footer>
+  </main>
+}
