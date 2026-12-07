@@ -65,7 +65,7 @@ export default {
 
       for (const segment of segments) {
         if (typeof segment.data !== "string" || !Number.isFinite(Number(segment.startSeconds))) continue;
-        parts.push({ text: "Sampel audio berikut dimulai pada detik " + Number(segment.startSeconds).toFixed(2) + "." });
+        parts.push({ text: "Sampel audio berikut dimulai pada detik " + Number(segment.startSeconds).toFixed(2) + " dan berdurasi " + Number(segment.durationSeconds || 12).toFixed(2) + " detik. Gunakan timestamp ini untuk menempatkan isi audio pada timeline video." });
         parts.push({
           inline_data: {
             mime_type: "audio/wav",
