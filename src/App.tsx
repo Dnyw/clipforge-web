@@ -6,9 +6,23 @@ import {
   Conversion,
   Input,
   Mp4OutputFormat,
+  WavOutputFormat,
   Output,
 } from 'mediabunny'
 import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
+
+type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string }
+
+const AI_WORKER_URL = 'https://clipforge-ai.deniiw78.workers.dev/'
+
+function bufferToBase64(buffer: ArrayBuffer) {
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)))
+  }
+  return btoa(binary)
+}
 
 function timeLabel(value: number) {
   if (!Number.isFinite(value)) return '00:00'
@@ -30,6 +44,9 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [exportUrl, setExportUrl] = useState('')
   const [exportName, setExportName] = useState('')
+  const [aiLoading, setAiLoading] = useState(false)
+  const [aiMessage, setAiMessage] = useState('')
+  const [aiClips, setAiClips] = useState<SuggestedClip[]>([])
 
   useEffect(() => () => {
     if (videoUrl) URL.revokeObjectURL(videoUrl)
@@ -45,10 +62,75 @@ export default function App() {
     setVideoUrl(URL.createObjectURL(next))
     setExportUrl('')
     setExportName('')
+    setAiClips([])
+    setAiMessage('')
     setDuration(0)
     setMessage('Video dipilih. Browser sedang membaca informasi durasi…')
     setStart(0)
     setEnd(30)
+  }
+
+  async function analyzeWithAI() {
+    if (!file || !duration || aiLoading) return
+    setAiLoading(true)
+    setAiClips([])
+    setAiMessage('Mengekstrak sampel audio secara lokal…')
+    try {
+      const sampleDuration = Math.min(12, duration)
+      const sampleCount = Math.min(8, Math.max(2, Math.ceil(duration / 300)))
+      const segments: { startSeconds: number; durationSeconds: number; data: string }[] = []
+      for (let index = 0; index < sampleCount; index++) {
+        const sampleStart = duration <= sampleDuration ? 0 : (duration - sampleDuration) * index / (sampleCount - 1)
+        setAiMessage('Mengambil sampel audio ' + (index + 1) + ' dari ' + sampleCount + '…')
+        const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+        const target = new BufferTarget()
+        const output = new Output({ format: new WavOutputFormat(), target })
+        const conversion = await Conversion.init({
+          input, output,
+          trim: { start: sampleStart, end: Math.min(duration, sampleStart + sampleDuration) },
+          audio: { sampleRate: 16000 },
+        })
+        if (!conversion.isValid) {
+          const reasons = conversion.discardedTracks.map(track => track.reason).join(', ')
+          throw new Error('Audio video tidak dapat diekstrak. ' + reasons)
+        }
+        await conversion.execute()
+        if (!target.buffer || target.buffer.byteLength < 1000) throw new Error('Sampel audio kosong. Pastikan video memiliki audio.')
+        segments.push({
+          startSeconds: sampleStart,
+          durationSeconds: Math.min(sampleDuration, duration - sampleStart),
+          data: bufferToBase64(target.buffer),
+        })
+      }
+      setAiMessage('Mengirim sampel audio ke Gemini…')
+      const response = await fetch(AI_WORKER_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ duration, audioSegments: segments }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Permintaan AI gagal (' + response.status + ').')
+      const clips = Array.isArray(result.clips) ? result.clips as SuggestedClip[] : []
+      if (!clips.length) throw new Error('Gemini belum menemukan rekomendasi. Coba ulangi analisis.')
+      setAiClips(clips)
+      setAiMessage('Selesai. Pilih rekomendasi untuk memuat rentang klip.')
+    } catch (error) {
+      setAiMessage('Analisis gagal: ' + (error instanceof Error ? error.message : String(error)))
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
+  function useSuggestedClip(clip: SuggestedClip) {
+    const safeStart = Math.max(0, Math.min(Number(clip.start), Math.max(0, duration - 0.5)))
+    const safeEnd = Math.max(safeStart + 0.5, Math.min(Number(clip.end), duration, safeStart + 180))
+    setStart(safeStart)
+    setEnd(safeEnd)
+    setMessage('Rentang klip AI dimuat. Periksa preview sebelum export.')
+    if (videoRef.current) {
+      videoRef.current.currentTime = safeStart
+      videoRef.current.pause()
+    }
   }
 
   async function exportClip() {
@@ -155,6 +237,24 @@ export default function App() {
           }
         }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec yang tidak didukung Firefox.')} /></div>
         <div className="trim-card">
+          <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>Gemini</span></div>
+          <p className="engine-ready">Sampel audio diekstrak di perangkat. Hanya sampel audio yang dikirim untuk dianalisis.</p>
+          <button className="primary" onClick={analyzeWithAI} disabled={aiLoading || !duration || loading}>
+            <Sparkles size={17}/>{aiLoading ? 'Menganalisis…' : 'Cari momen terbaik dengan AI'}
+          </button>
+          {aiMessage && <p className="notice"><AlertCircle size={15}/>{aiMessage}</p>}
+          {aiClips.length > 0 && <div style={{display:'grid',gap:12,marginTop:14}}>
+            {aiClips.map((clip,index) => <div key={index} style={{border:'1px solid var(--line, #dedede)',borderRadius:12,padding:12}}>
+              <b>{index + 1}. {clip.title}</b>
+              <div style={{fontSize:13,opacity:.8,marginTop:5}}>{timeLabel(clip.start)} – {timeLabel(clip.end)} · {timeLabel(clip.end - clip.start)}</div>
+              {clip.reason && <p style={{fontSize:13,margin:'7px 0'}}>{clip.reason}</p>}
+              {clip.hook && <p style={{fontSize:13,margin:'5px 0',fontStyle:'italic'}}>Hook: {clip.hook}</p>}
+              <button className="primary" style={{marginTop:8}} onClick={() => useSuggestedClip(clip)}>Pakai klip ini</button>
+            </div>)}
+          </div>}
+        </div>
+
+        <div className="trim-card">
           <div className="trim-title"><Scissors size={17}/><b>Clip range</b><span>{timeLabel(end-start)} selected</span></div>
           <div className="range-row"><label>Mulai <strong>{timeLabel(start)}</strong></label><input type="range" min="0" max={Math.max(1, duration)} step=".1" value={start} onChange={e => clampStart(Number(e.target.value))}/></div>
           <div className="range-row"><label>Akhir <strong>{timeLabel(end)}</strong></label><input type="range" min={start + .5} max={Math.max(start + .5, duration)} step=".1" value={Math.min(end, Math.max(start + .5, duration))} onChange={e => clampEnd(Number(e.target.value))}/></div>
@@ -178,9 +278,9 @@ export default function App() {
     </section>
 
     <section className="coming">
-      <div className="coming-head"><Sparkles size={18}/><b>AI CLIP ASSISTANT</b><span>COMING NEXT</span></div>
+      <div className="coming-head"><Sparkles size={18}/><b>AI CLIP ASSISTANT</b><span>GEMINI BETA</span></div>
       <h3>Temukan momen terbaik secara otomatis.</h3>
-      <p>Integrasi Gemini akan ditambahkan melalui API proxy agar API key tidak ditanam di browser.</p>
+      <p>AI menganalisis sampel audio pilihan. Video asli tetap berada di perangkatmu.</p>
       <div className="coming-items"><span><Captions size={15}/> Auto subtitle</span><span><Scissors size={15}/> Smart clip suggestions</span><span><Smartphone size={15}/> 9:16 reframing</span></div>
     </section>
     <footer>CLIPFORGE WEB <span>•</span> Built for creators</footer>
