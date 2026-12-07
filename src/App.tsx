@@ -12,6 +12,7 @@ import {
 import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string }
+type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
 
 const AI_WORKER_URL = 'https://clipforge-ai.deniiw78.workers.dev/'
 
@@ -153,6 +154,13 @@ export default function App() {
   const [aiLoading, setAiLoading] = useState(false)
   const [aiMessage, setAiMessage] = useState('')
   const [aiClips, setAiClips] = useState<SuggestedClip[]>([])
+  const [processLogs, setProcessLogs] = useState<ProcessLog[]>([])
+  const [logPanelOpen, setLogPanelOpen] = useState(false)
+  const [logPanelMinimized, setLogPanelMinimized] = useState(false)
+
+  function addLog(text: string, level: ProcessLog['level'] = 'info') {
+    setProcessLogs(previous => [...previous, { id: Date.now() + Math.random(), time: new Date().toLocaleTimeString('id-ID'), text, level }].slice(-100))
+  }
 
   useEffect(() => () => {
     if (videoUrl) URL.revokeObjectURL(videoUrl)
@@ -179,6 +187,10 @@ export default function App() {
   async function analyzeWithAI() {
     if (!file || !duration || aiLoading) return
     setAiLoading(true)
+    setLogPanelOpen(true)
+    setLogPanelMinimized(false)
+    setProcessLogs([])
+    addLog('Memulai AI Auto Clip.')
     setAiClips([])
     setAiMessage('Mengekstrak sampel audio secara lokal…')
     try {
@@ -188,6 +200,7 @@ export default function App() {
       for (let index = 0; index < sampleCount; index++) {
         const sampleStart = duration <= sampleDuration ? 0 : (duration - sampleDuration) * index / (sampleCount - 1)
         setAiMessage('Mengambil sampel audio ' + (index + 1) + ' dari ' + sampleCount + '…')
+        addLog('Mengambil sampel audio ' + (index + 1) + '/' + sampleCount + '.')
         let wavBuffer: ArrayBuffer | null = null
         try {
           const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
@@ -209,8 +222,10 @@ export default function App() {
         }
         if (!wavBuffer) {
           setAiMessage('Codec audio perlu decoder browser. Mengambil sampel audio ' + (index + 1) + '…')
+          addLog('Codec tidak cocok dengan decoder lokal; memakai decoder browser.', 'info')
           wavBuffer = await captureAudioAsWav(file, sampleStart, Math.min(sampleDuration, duration - sampleStart))
         }
+        addLog('Sampel audio ' + (index + 1) + '/' + sampleCount + ' berhasil diekstrak.', 'success')
         segments.push({
           startSeconds: sampleStart,
           durationSeconds: Math.min(sampleDuration, duration - sampleStart),
@@ -218,6 +233,7 @@ export default function App() {
         })
       }
       setAiMessage('Mengirim sampel audio ke Gemini…')
+      addLog('Semua sampel siap. Mengirim audio ke Gemini…')
       const response = await fetch(AI_WORKER_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -227,11 +243,15 @@ export default function App() {
       if (!response.ok) throw new Error(result.error || 'Permintaan AI gagal (' + response.status + ').')
       const clips = Array.isArray(result.clips) ? result.clips as SuggestedClip[] : []
       if (!clips.length) throw new Error('Gemini belum menemukan rekomendasi. Coba ulangi analisis.')
+      addLog('Gemini selesai. ' + clips.length + ' rekomendasi klip ditemukan.', 'success')
       setAiClips(clips)
       setAiMessage('Selesai. Pilih rekomendasi untuk memuat rentang klip.')
     } catch (error) {
-      setAiMessage('Analisis gagal: ' + (error instanceof Error ? error.message : String(error)))
+      const detail = error instanceof Error ? error.message : String(error)
+      addLog('Analisis gagal: ' + detail, 'error')
+      setAiMessage('Analisis gagal: ' + detail)
     } finally {
+      if (aiLoading) addLog('Proses AI selesai.')
       setAiLoading(false)
     }
   }
@@ -257,6 +277,9 @@ export default function App() {
     }
 
     setLoading(true)
+    setLogPanelOpen(true)
+    setLogPanelMinimized(false)
+    addLog('Memulai export MP4.')
     setProgress(0)
     setExportUrl('')
     setMessage('Menyiapkan mesin pemotong video…')
@@ -289,6 +312,7 @@ export default function App() {
 
       conversion.onProgress = value => {
         setProgress(Math.min(99, Math.round(value * 100)))
+        if (Math.round(value * 100) % 10 === 0) addLog('Export video: ' + Math.round(value * 100) + '%.')
         setMessage('Memproses klip menjadi MP4…')
       }
 
@@ -302,10 +326,12 @@ export default function App() {
       const blob = new Blob([buffer], { type: 'video/mp4' })
       setExportName(`clipforge-${Date.now()}.mp4`)
       setExportUrl(URL.createObjectURL(blob))
+      addLog('Export MP4 berhasil dibuat.', 'success')
       setProgress(100)
       setMessage('Klip MP4 berhasil dibuat. Periksa hasilnya sebelum menyimpan.')
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
+      addLog('Export gagal: ' + detail, 'error')
       setMessage(`Export gagal: ${detail}. Pastikan Firefox diperbarui, lalu coba klip yang lebih pendek.`)
     } finally {
       setLoading(false)
@@ -398,6 +424,25 @@ export default function App() {
       <p>AI menganalisis sampel audio pilihan. Video asli tetap berada di perangkatmu.</p>
       <div className="coming-items"><span><Captions size={15}/> Auto subtitle</span><span><Scissors size={15}/> Smart clip suggestions</span><span><Smartphone size={15}/> 9:16 reframing</span></div>
     </section>
+    <div style={{position:'fixed',right:14,bottom:14,zIndex:50,width:logPanelOpen ? 'min(390px, calc(100vw - 28px))' : 'auto',fontFamily:'inherit'}}>
+      {!logPanelOpen ? <button onClick={() => { setLogPanelOpen(true); setLogPanelMinimized(false) }} style={{border:0,borderRadius:999,padding:'11px 16px',background:'#20252d',color:'#fff',boxShadow:'0 4px 18px #0003',fontWeight:700,cursor:'pointer'}}>☷ Progres & Log {processLogs.length ? '(' + processLogs.length + ')' : ''}</button> : <div style={{background:'var(--panel, #fff)',color:'var(--text, #20252d)',border:'1px solid var(--line, #d9dce2)',borderRadius:14,boxShadow:'0 8px 30px #0003',overflow:'hidden'}}>
+        <div style={{display:'flex',alignItems:'center',gap:8,padding:'11px 12px',background:'var(--surface, #f3f4f6)'}}>
+          <b style={{flex:1,fontSize:14}}>☷ Progres & Log</b>
+          <span style={{fontSize:11,opacity:.65}}>{processLogs.length} log</span>
+          <button aria-label="Minimalkan panel log" title="Minimalkan" onClick={() => setLogPanelMinimized(v => !v)} style={{border:0,background:'transparent',fontSize:18,padding:'2px 7px',cursor:'pointer'}}>{logPanelMinimized ? '▢' : '−'}</button>
+          <button aria-label="Tutup panel log" title="Tutup" onClick={() => setLogPanelOpen(false)} style={{border:0,background:'transparent',fontSize:18,padding:'2px 7px',cursor:'pointer'}}>×</button>
+        </div>
+        {!logPanelMinimized && <div style={{maxHeight:230,overflowY:'auto',padding:'9px 12px',fontSize:12}}>
+          {processLogs.length === 0 ? <span style={{opacity:.6}}>Belum ada aktivitas. Log akan muncul saat proses dimulai.</span> : processLogs.map(item => <div key={item.id} style={{display:'flex',gap:8,padding:'5px 0',borderBottom:'1px solid var(--line, #eee)',color:item.level === 'error' ? '#d33' : item.level === 'success' ? '#16834a' : 'inherit'}}>
+            <span style={{opacity:.55,whiteSpace:'nowrap'}}>{item.time}</span><span>{item.text}</span>
+          </div>)}
+        </div>}
+        {!logPanelMinimized && <div style={{display:'flex',justifyContent:'space-between',padding:'7px 12px',borderTop:'1px solid var(--line, #ddd)'}}>
+          <button onClick={() => setProcessLogs([])} style={{border:0,background:'transparent',fontSize:12,cursor:'pointer'}}>Bersihkan log</button>
+          <span style={{fontSize:11,opacity:.6}}>Maks. 100 aktivitas</span>
+        </div>}
+      </div>}
+    </div>
     <footer>CLIPFORGE WEB <span>•</span> Built for creators</footer>
   </main>
 }
