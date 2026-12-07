@@ -1,0 +1,135 @@
+const ALLOWED_ORIGINS = new Set([
+  "https://dnyw.github.io",
+  "http://localhost:5173",
+]);
+
+function cors(origin) {
+  return {
+    "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "https://dnyw.github.io",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Vary": "Origin",
+  };
+}
+
+function json(data, status, origin) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...cors(origin), "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    const origin = request.headers.get("Origin") || "";
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: cors(origin) });
+    }
+    if (request.method !== "POST") {
+      return json({ error: "Gunakan metode POST." }, 405, origin);
+    }
+    if (!ALLOWED_ORIGINS.has(origin)) {
+      return json({ error: "Origin tidak diizinkan." }, 403, origin);
+    }
+    if (!env.GEMINI_API_KEY) {
+      return json({ error: "Secret GEMINI_API_KEY belum dipasang." }, 500, origin);
+    }
+
+    try {
+      const body = await request.json();
+      const duration = Number(body.duration);
+      const segments = body.audioSegments;
+      if (!Number.isFinite(duration) || duration <= 0 || !Array.isArray(segments) || !segments.length) {
+        return json({ error: "Data audio atau durasi video tidak valid." }, 400, origin);
+      }
+      if (segments.length > 36) {
+        return json({ error: "Maksimal 36 sampel audio per analisis." }, 400, origin);
+      }
+      const encodedSize = segments.reduce((sum, item) => sum + (typeof item.data === "string" ? item.data.length : 0), 0);
+      if (encodedSize > 18 * 1024 * 1024) {
+        return json({ error: "Sampel audio terlalu besar. Kurangi jumlah atau durasi sampel." }, 413, origin);
+      }
+
+      const parts = [{
+        text: [
+          "Kamu adalah editor video pendek. Analisis sampel audio dari sebuah video panjang.",
+          "Setiap sampel diberi timestamp awal dalam detik. Cari momen yang punya hook, informasi menarik, emosi, kejutan, punchline, atau cerita yang utuh.",
+          "Berikan maksimal 8 rekomendasi. Gunakan waktu asli video, bukan waktu relatif sampel.",
+          "Pilih rentang klip 15 sampai 60 detik, sesuaikan durasi video. Jangan mengarang isi audio yang tidak terdengar.",
+          "Jika sampel terlalu jarang untuk menentukan momen dengan yakin, tetap berikan kandidat terbaik dan jelaskan bahwa timestamp perlu dicek.",
+          "Balas JSON saja dengan format: { \"clips\": [ { \"start\": number, \"end\": number, \"title\": string, \"reason\": string, \"hook\": string } ] }.",
+          "Nilai start dan end harus dalam detik, start lebih kecil dari end, dan end tidak boleh melebihi " + duration + ".",
+          "Durasi video: " + duration + " detik. Bahasa jawaban: Indonesia.",
+        ].join("\n"),
+      }];
+
+      for (const segment of segments) {
+        if (typeof segment.data !== "string" || !Number.isFinite(Number(segment.startSeconds))) continue;
+        parts.push({ text: "Sampel audio berikut dimulai pada detik " + Number(segment.startSeconds).toFixed(2) + "." });
+        parts.push({
+          inline_data: {
+            mime_type: "audio/wav",
+            data: segment.data,
+          },
+        });
+      }
+
+      const response = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": env.GEMINI_API_KEY,
+          },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts }],
+            generationConfig: {
+              temperature: 0.25,
+              responseMimeType: "application/json",
+            },
+          }),
+        },
+      );
+
+      const result = await response.json();
+      if (!response.ok) {
+        const detail = result?.error?.message || "Gemini API gagal memproses audio.";
+        return json({ error: detail }, response.status, origin);
+      }
+
+      const text = result?.candidates?.[0]?.content?.parts
+        ?.map((part) => part.text || "")
+        .join("")
+        .trim();
+      if (!text) return json({ error: "Gemini tidak mengembalikan hasil analisis." }, 502, origin);
+
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return json({ error: "Format jawaban Gemini tidak valid.", raw: text.slice(0, 1000) }, 502, origin);
+      }
+
+      const clips = (Array.isArray(parsed.clips) ? parsed.clips : [])
+        .filter((clip) => Number.isFinite(Number(clip.start)) &&
+          Number.isFinite(Number(clip.end)) &&
+          Number(clip.start) >= 0 &&
+          Number(clip.end) > Number(clip.start) &&
+          Number(clip.start) < duration)
+        .map((clip) => ({
+          start: Math.max(0, Math.min(duration, Number(clip.start))),
+          end: Math.max(0, Math.min(duration, Number(clip.end))),
+          title: String(clip.title || "Momen menarik").slice(0, 100),
+          reason: String(clip.reason || "").slice(0, 240),
+          hook: String(clip.hook || "").slice(0, 160),
+        }))
+        .filter((clip) => clip.end > clip.start)
+        .slice(0, 8);
+
+      return json({ clips, model: "gemini-2.5-flash" }, 200, origin);
+    } catch (error) {
+      return json({ error: error instanceof Error ? error.message : "Kesalahan Worker." }, 500, origin);
+    }
+  },
+};
