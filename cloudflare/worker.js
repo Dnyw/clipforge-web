@@ -63,7 +63,7 @@ export default {
           "Gunakan audio untuk memahami dialog dan timing; gunakan gambar untuk memahami ekspresi, gerakan, dan konteks visual. Jangan mengarang hal yang tidak terlihat atau terdengar.",
           "Prioritaskan momen yang memang lucu, bukan sekadar orang tertawa. Pertahankan setup, momen lucu, dan reaksi setelahnya.",
           "Berikan maksimal 8 rekomendasi terbaik. Gunakan timestamp asli video, bukan waktu relatif sampel.",
-          "Jika durasi video minimal 60 detik, targetkan klip 60 sampai 90 detik. Jika video lebih pendek, gunakan durasi yang tersedia. Jangan membuat timestamp di luar durasi video.",
+          "Jika video minimal 60 detik, setiap rekomendasi wajib 60 sampai 90 detik. Bila momen lucu yang terdeteksi hanya 5-20 detik, perluas rentang di sekitarnya agar setup dan reaksi ikut masuk. Letakkan momen lucu sedekat mungkin dengan tengah rentang. Jika video lebih pendek, gunakan durasi yang tersedia. Jangan membuat timestamp di luar durasi video.",
           "Sampel hanya mewakili sebagian kecil video. Jangan mengklaim mengetahui dialog atau kejadian di antara sampel. Jika bukti belum cukup, jelaskan ketidakpastian. Jika tidak ada momen lucu yang kuat, kembalikan clips kosong.",
           "Beri score 0-100 dan category seperti Punchline, Reaksi, Dialog, atau Absurd.",
           "Balas JSON saja dengan format: { \"clips\": [ { \"start\": number, \"end\": number, \"title\": string, \"reason\": string, \"hook\": string, \"score\": number, \"category\": string } ] }.",
@@ -133,19 +133,27 @@ export default {
           Number(clip.start) >= 0 &&
           Number(clip.end) > Number(clip.start) &&
           Number(clip.start) < duration)
-        .map((clip) => ({
-          start: Math.max(0, Math.min(duration, Number(clip.start))),
-          end: Math.max(0, Math.min(duration, Number(clip.end))),
-          title: String(clip.title || "Momen menarik").slice(0, 100),
-          reason: String(clip.reason || "").slice(0, 240),
-          hook: String(clip.hook || "").slice(0, 160),
-          score: Math.max(0, Math.min(100, Number(clip.score) || 0)),
-          category: String(clip.category || "Momen lucu").slice(0, 40),
-        }))
-        .filter((clip) => {
-          const clipLength = clip.end - clip.start;
-          return clipLength >= Math.min(60, duration) && clipLength <= Math.min(90, duration);
+        .map((clip) => {
+          const minLength = Math.min(60, duration);
+          const maxLength = Math.min(90, duration);
+          let start = Math.max(0, Math.min(duration, Number(clip.start)));
+          let end = Math.max(0, Math.min(duration, Number(clip.end)));
+          if (end <= start) return null;
+          const targetLength = Math.min(maxLength, Math.max(minLength, end - start));
+          const midpoint = (start + end) / 2;
+          start = Math.max(0, Math.min(duration - targetLength, midpoint - targetLength / 2));
+          end = start + targetLength;
+          return {
+            start,
+            end,
+            title: String(clip.title || "Momen menarik").slice(0, 100),
+            reason: String(clip.reason || "").slice(0, 240),
+            hook: String(clip.hook || "").slice(0, 160),
+            score: Math.max(0, Math.min(100, Number(clip.score) || 0)),
+            category: String(clip.category || "Momen lucu").slice(0, 40),
+          };
         })
+        .filter(Boolean)
         .slice(0, 8);
 
       return json({ clips, model: "gemini-3.5-flash-lite" }, 200, origin);
