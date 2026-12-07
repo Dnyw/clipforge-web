@@ -24,6 +24,112 @@ function bufferToBase64(buffer: ArrayBuffer) {
   return btoa(binary)
 }
 
+async function captureAudioAsWav(file: File, startSeconds: number, durationSeconds: number): Promise<ArrayBuffer> {
+  const video = document.createElement('video') as HTMLVideoElement & {
+    captureStream?: () => MediaStream
+    mozCaptureStream?: () => MediaStream
+  }
+  const url = URL.createObjectURL(file)
+  video.preload = 'auto'
+  video.playsInline = true
+  video.muted = true
+  video.src = url
+  let context: AudioContext | undefined
+  let stream: MediaStream | undefined
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve()
+      video.onerror = () => reject(new Error('Browser tidak dapat membaca audio video.'))
+      video.load()
+    })
+    const capture = video.captureStream || video.mozCaptureStream
+    if (!capture) throw new Error('Browser belum mendukung audio capture. Gunakan Firefox terbaru.')
+    stream = capture.call(video)
+    const audioTracks = stream.getAudioTracks()
+    if (!audioTracks.length) throw new Error('Track audio tidak ditemukan pada video.')
+    const seekTo = Math.min(startSeconds, Math.max(0, video.duration - 0.1))
+    if (Math.abs(video.currentTime - seekTo) > 0.05) {
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => reject(new Error('Gagal berpindah ke sampel audio.')), 15000)
+        video.onseeked = () => { window.clearTimeout(timeout); resolve() }
+        video.currentTime = seekTo
+      })
+    }
+    const recorderStream = new MediaStream(audioTracks)
+    const mimeType = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/ogg', 'audio/webm']
+      .find(type => MediaRecorder.isTypeSupported(type))
+    const recorder = new MediaRecorder(recorderStream, mimeType ? { mimeType } : undefined)
+    const chunks: BlobPart[] = []
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
+    const stopped = new Promise<void>(resolve => { recorder.onstop = () => resolve() })
+    recorder.start(250)
+    await video.play()
+    const endAt = Math.min(video.duration, seekTo + durationSeconds)
+    await new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(new Error('Pengambilan sampel audio melewati batas waktu.')), (durationSeconds + 20) * 1000)
+      const check = () => {
+        if (video.currentTime >= endAt - 0.08 || video.ended) {
+          window.clearTimeout(timeout)
+          resolve()
+        } else {
+          window.requestAnimationFrame(check)
+        }
+      }
+      check()
+    })
+    video.pause()
+    if (recorder.state !== 'inactive') recorder.stop()
+    await stopped
+    const recorded = new Blob(chunks, { type: recorder.mimeType || 'audio/ogg' })
+    if (recorded.size < 500) throw new Error('Sampel audio hasil rekaman kosong.')
+    context = new AudioContext()
+    const decoded = await context.decodeAudioData(await recorded.arrayBuffer())
+    const outputRate = 16000
+    const frameCount = Math.floor(decoded.duration * outputRate)
+    const wav = new ArrayBuffer(44 + frameCount * 2)
+    const view = new DataView(wav)
+    const write = (offset: number, value: string) => {
+      for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i))
+    }
+    write(0, 'RIFF')
+    view.setUint32(4, 36 + frameCount * 2, true)
+    write(8, 'WAVE')
+    write(12, 'fmt ')
+    view.setUint32(16, 16, true)
+    view.setUint16(20, 1, true)
+    view.setUint16(22, 1, true)
+    view.setUint32(24, outputRate, true)
+    view.setUint32(28, outputRate * 2, true)
+    view.setUint16(32, 2, true)
+    view.setUint16(34, 16, true)
+    write(36, 'data')
+    view.setUint32(40, frameCount * 2, true)
+    const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i))
+    for (let i = 0; i < frameCount; i++) {
+      const position = i * decoded.sampleRate / outputRate
+      const left = Math.floor(position)
+      const fraction = position - left
+      let sample = 0
+      for (const channel of channels) {
+        const a = channel[Math.min(left, channel.length - 1)] || 0
+        const b = channel[Math.min(left + 1, channel.length - 1)] || 0
+        sample += a + (b - a) * fraction
+      }
+      sample /= channels.length
+      const clamped = Math.max(-1, Math.min(1, sample))
+      view.setInt16(44 + i * 2, clamped < 0 ? clamped * 32768 : clamped * 32767, true)
+    }
+    return wav
+  } finally {
+    video.pause()
+    stream?.getTracks().forEach(track => track.stop())
+    await context?.close()
+    video.removeAttribute('src')
+    video.load()
+    URL.revokeObjectURL(url)
+  }
+}
+
 function timeLabel(value: number) {
   if (!Number.isFinite(value)) return '00:00'
   const s = Math.max(0, Math.floor(value))
@@ -82,26 +188,33 @@ export default function App() {
       for (let index = 0; index < sampleCount; index++) {
         const sampleStart = duration <= sampleDuration ? 0 : (duration - sampleDuration) * index / (sampleCount - 1)
         setAiMessage('Mengambil sampel audio ' + (index + 1) + ' dari ' + sampleCount + '…')
-        const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
-        const target = new BufferTarget()
-        const output = new Output({ format: new WavOutputFormat(), target })
-        const conversion = await Conversion.init({
-          input, output,
-          trim: { start: sampleStart, end: Math.min(duration, sampleStart + sampleDuration) },
-          tracks: 'primary',
-          video: { discard: true },
-          audio: { sampleRate: 16000 },
-        })
-        if (!conversion.isValid) {
-          const reasons = conversion.discardedTracks.map(track => track.reason).join(', ')
-          throw new Error('Audio video tidak dapat diekstrak. ' + reasons)
+        let wavBuffer: ArrayBuffer | null = null
+        try {
+          const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+          const target = new BufferTarget()
+          const output = new Output({ format: new WavOutputFormat(), target })
+          const conversion = await Conversion.init({
+            input, output,
+            trim: { start: sampleStart, end: Math.min(duration, sampleStart + sampleDuration) },
+            tracks: 'primary',
+            video: { discard: true },
+            audio: { sampleRate: 16000 },
+          })
+          if (conversion.isValid) {
+            await conversion.execute()
+            if (target.buffer && target.buffer.byteLength >= 1000) wavBuffer = target.buffer
+          }
+        } catch {
+          // Fall back to the browser's native decoder for codecs Mediabunny cannot decode.
         }
-        await conversion.execute()
-        if (!target.buffer || target.buffer.byteLength < 1000) throw new Error('Sampel audio kosong. Pastikan video memiliki audio.')
+        if (!wavBuffer) {
+          setAiMessage('Codec audio perlu decoder browser. Mengambil sampel audio ' + (index + 1) + '…')
+          wavBuffer = await captureAudioAsWav(file, sampleStart, Math.min(sampleDuration, duration - sampleStart))
+        }
         segments.push({
           startSeconds: sampleStart,
           durationSeconds: Math.min(sampleDuration, duration - sampleStart),
-          data: bufferToBase64(target.buffer),
+          data: bufferToBase64(wavBuffer),
         })
       }
       setAiMessage('Mengirim sampel audio ke Gemini…')
