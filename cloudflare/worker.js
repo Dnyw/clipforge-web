@@ -75,7 +75,7 @@ export default {
       }
 
       const response = await fetch(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
         {
           method: "POST",
           headers: {
@@ -127,7 +127,7 @@ export default {
         .filter((clip) => clip.end > clip.start)
         .slice(0, 8);
 
-      return json({ clips, model: "gemini-2.5-flash" }, 200, origin);
+      return json({ clips, model: "gemini-3.5-flash-lite" }, 200, origin);
     } catch (error) {
       return json({ error: error instanceof Error ? error.message : "Kesalahan Worker." }, 500, origin);
     }
