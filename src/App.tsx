@@ -11,7 +11,7 @@ import {
 } from 'mediabunny'
 import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
 
-type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string }
+type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
 type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
 
 const AI_WORKER_URL = 'https://clipforge-ai.deniiw78.workers.dev/'
@@ -131,6 +131,49 @@ async function captureAudioAsWav(file: File, startSeconds: number, durationSecon
   }
 }
 
+
+async function captureVideoFrames(file: File, startSeconds: number, durationSeconds: number): Promise<{ offsetSeconds: number; data: string }[]> {
+  const video = document.createElement('video')
+  const url = URL.createObjectURL(file)
+  video.preload = 'auto'
+  video.muted = true
+  video.playsInline = true
+  video.src = url
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadeddata = () => resolve()
+      video.onerror = () => reject(new Error('Browser tidak dapat membaca frame video.'))
+      video.load()
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 180
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Canvas tidak tersedia untuk analisis visual.')
+    const offsets = [...new Set([durationSeconds * 0.25, durationSeconds * 0.75])]
+    const frames: { offsetSeconds: number; data: string }[] = []
+    for (const offset of offsets) {
+      const absoluteTime = Math.min(Math.max(0, video.duration - 0.08), startSeconds + offset)
+      if (Math.abs(video.currentTime - absoluteTime) > 0.05) {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = window.setTimeout(() => reject(new Error('Gagal mengambil frame video.')), 12000)
+          video.onseeked = () => { window.clearTimeout(timeout); resolve() }
+          video.currentTime = absoluteTime
+        })
+      }
+      context.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const encoded = canvas.toDataURL('image/jpeg', 0.55).split(',')[1]
+      if (encoded) frames.push({ offsetSeconds: offset, data: encoded })
+    }
+    return frames
+  } finally {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+    URL.revokeObjectURL(url)
+  }
+}
+
 function timeLabel(value: number) {
   if (!Number.isFinite(value)) return '00:00'
   const s = Math.max(0, Math.floor(value))
@@ -226,10 +269,14 @@ export default function App() {
           wavBuffer = await captureAudioAsWav(file, sampleStart, Math.min(sampleDuration, duration - sampleStart))
         }
         addLog('Sampel audio ' + (index + 1) + '/' + sampleCount + ' berhasil diekstrak.', 'success')
+        setAiMessage('Mengambil frame visual ' + (index + 1) + ' dari ' + sampleCount + '…')
+        const frames = await captureVideoFrames(file, sampleStart, Math.min(sampleDuration, duration - sampleStart))
+        addLog('Frame visual ' + (index + 1) + '/' + sampleCount + ': ' + frames.length + ' gambar.', 'success')
         segments.push({
           startSeconds: sampleStart,
           durationSeconds: Math.min(sampleDuration, duration - sampleStart),
           data: bufferToBase64(wavBuffer),
+          frames,
         })
       }
       setAiMessage('Mengirim sampel audio ke Gemini…')
@@ -379,7 +426,7 @@ export default function App() {
         }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec yang tidak didukung Firefox.')} /></div>
         <div className="trim-card">
           <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>Gemini</span></div>
-          <p className="engine-ready">Sampel audio diekstrak di perangkat. Hanya sampel audio yang dikirim untuk dianalisis.</p>
+          <p className="engine-ready">Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu.</p>
           <button className="primary" onClick={analyzeWithAI} disabled={aiLoading || !duration || loading}>
             <Sparkles size={17}/>{aiLoading ? 'Menganalisis…' : 'Cari momen terbaik dengan AI'}
           </button>
@@ -387,7 +434,7 @@ export default function App() {
           {aiClips.length > 0 && <div style={{display:'grid',gap:12,marginTop:14}}>
             {aiClips.map((clip,index) => <div key={index} style={{border:'1px solid var(--line, #dedede)',borderRadius:12,padding:12}}>
               <b>{index + 1}. {clip.title}</b>
-              <div style={{fontSize:13,opacity:.8,marginTop:5}}>{timeLabel(clip.start)} – {timeLabel(clip.end)} · {timeLabel(clip.end - clip.start)}</div>
+              <div style={{fontSize:13,opacity:.8,marginTop:5}}>{timeLabel(clip.start)} – {timeLabel(clip.end)} · {timeLabel(clip.end - clip.start)}{clip.category ? ' · ' + clip.category : ''}{typeof clip.score === 'number' ? ' · Skor ' + clip.score + '/100' : ''}</div>
               {clip.reason && <p style={{fontSize:13,margin:'7px 0'}}>{clip.reason}</p>}
               {clip.hook && <p style={{fontSize:13,margin:'5px 0',fontStyle:'italic'}}>Hook: {clip.hook}</p>}
               <button className="primary" style={{marginTop:8}} onClick={() => useSuggestedClip(clip)}>Pakai klip ini</button>
@@ -421,7 +468,7 @@ export default function App() {
     <section className="coming">
       <div className="coming-head"><Sparkles size={18}/><b>AI CLIP ASSISTANT</b><span>GEMINI BETA</span></div>
       <h3>Temukan momen terbaik secara otomatis.</h3>
-      <p>AI menganalisis sampel audio pilihan. Video asli tetap berada di perangkatmu.</p>
+      <p>AI menganalisis sampel audio dan gambar pilihan. Video asli tetap berada di perangkatmu.</p>
       <div className="coming-items"><span><Captions size={15}/> Auto subtitle</span><span><Scissors size={15}/> Smart clip suggestions</span><span><Smartphone size={15}/> 9:16 reframing</span></div>
     </section>
     <div style={{position:'fixed',right:14,bottom:14,zIndex:50,width:logPanelOpen ? 'min(390px, calc(100vw - 28px))' : 'auto',fontFamily:'inherit'}}>
