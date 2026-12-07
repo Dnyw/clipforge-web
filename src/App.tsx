@@ -88,6 +88,8 @@ export default function App() {
         const conversion = await Conversion.init({
           input, output,
           trim: { start: sampleStart, end: Math.min(duration, sampleStart + sampleDuration) },
+          tracks: 'primary',
+          video: { discard: true },
           audio: { sampleRate: 16000 },
         })
         if (!conversion.isValid) {
