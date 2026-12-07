@@ -58,12 +58,15 @@ export default {
 
       const parts = [{
         text: [
-          "Kamu adalah editor video pendek. Analisis sampel audio dari sebuah video panjang.",
-          "Setiap sampel diberi timestamp awal dalam detik. Cari momen yang punya hook, informasi menarik, emosi, kejutan, punchline, atau cerita yang utuh.",
-          "Berikan maksimal 8 rekomendasi. Gunakan waktu asli video, bukan waktu relatif sampel.",
-          "Pilih rentang klip 15 sampai 60 detik, sesuaikan durasi video. Jangan mengarang isi audio yang tidak terdengar.",
-          "Jika sampel terlalu jarang untuk menentukan momen dengan yakin, tetap berikan kandidat terbaik dan jelaskan bahwa timestamp perlu dicek.",
-          "Balas JSON saja dengan format: { \"clips\": [ { \"start\": number, \"end\": number, \"title\": string, \"reason\": string, \"hook\": string } ] }.",
+          "Kamu adalah editor YouTube Shorts yang ahli menemukan momen lucu. Analisis audio DAN frame gambar dari sampel video.",
+          "Cari punchline, setup-payoff, reaksi lucu, tawa, dialog kocak, kejadian absurd, ekspresi, dan aksi visual yang benar-benar terlihat.",
+          "Gunakan audio untuk memahami dialog dan timing; gunakan gambar untuk memahami ekspresi, gerakan, dan konteks visual. Jangan mengarang hal yang tidak terlihat atau terdengar.",
+          "Prioritaskan momen yang memang lucu, bukan sekadar orang tertawa. Pertahankan setup, momen lucu, dan reaksi setelahnya.",
+          "Berikan maksimal 8 rekomendasi terbaik. Gunakan timestamp asli video, bukan waktu relatif sampel.",
+          "Jika durasi video minimal 60 detik, targetkan klip 60 sampai 90 detik. Jika video lebih pendek, gunakan durasi yang tersedia. Jangan membuat timestamp di luar durasi video.",
+          "Sampel hanya mewakili sebagian kecil video. Jangan mengklaim mengetahui dialog atau kejadian di antara sampel. Jika bukti belum cukup, jelaskan ketidakpastian. Jika tidak ada momen lucu yang kuat, kembalikan clips kosong.",
+          "Beri score 0-100 dan category seperti Punchline, Reaksi, Dialog, atau Absurd.",
+          "Balas JSON saja dengan format: { \"clips\": [ { \"start\": number, \"end\": number, \"title\": string, \"reason\": string, \"hook\": string, \"score\": number, \"category\": string } ] }.",
           "Nilai start dan end harus dalam detik, start lebih kecil dari end, dan end tidak boleh melebihi " + duration + ".",
           "Durasi video: " + duration + " detik. Bahasa jawaban: Indonesia.",
         ].join("\n"),
