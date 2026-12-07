@@ -142,7 +142,10 @@ export default {
           score: Math.max(0, Math.min(100, Number(clip.score) || 0)),
           category: String(clip.category || "Momen lucu").slice(0, 40),
         }))
-        .filter((clip) => clip.end > clip.start)
+        .filter((clip) => {
+          const clipLength = clip.end - clip.start;
+          return clipLength >= Math.min(60, duration) && clipLength <= Math.min(90, duration);
+        })
         .slice(0, 8);
 
       return json({ clips, model: "gemini-3.5-flash-lite" }, 200, origin);
