@@ -239,7 +239,7 @@ export default function App() {
     try {
       const sampleDuration = Math.min(12, duration)
       const sampleCount = Math.min(8, Math.max(2, Math.ceil(duration / 300)))
-      const segments: { startSeconds: number; durationSeconds: number; data: string }[] = []
+      const segments: { startSeconds: number; durationSeconds: number; data: string; frames: { offsetSeconds: number; data: string }[] }[] = []
       for (let index = 0; index < sampleCount; index++) {
         const sampleStart = duration <= sampleDuration ? 0 : (duration - sampleDuration) * index / (sampleCount - 1)
         setAiMessage('Mengambil sampel audio ' + (index + 1) + ' dari ' + sampleCount + '…')
