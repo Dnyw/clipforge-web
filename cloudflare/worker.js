@@ -45,7 +45,13 @@ export default {
       if (segments.length > 36) {
         return json({ error: "Maksimal 36 sampel audio per analisis." }, 400, origin);
       }
-      const encodedSize = segments.reduce((sum, item) => sum + (typeof item.data === "string" ? item.data.length : 0), 0);
+      const encodedSize = segments.reduce((sum, item) => {
+        const audioSize = typeof item.data === "string" ? item.data.length : 0;
+        const frameSize = Array.isArray(item.frames)
+          ? item.frames.reduce((total, frame) => total + (typeof frame.data === "string" ? frame.data.length : 0), 0)
+          : 0;
+        return sum + audioSize + frameSize;
+      }, 0);
       if (encodedSize > 18 * 1024 * 1024) {
         return json({ error: "Sampel audio terlalu besar. Kurangi jumlah atau durasi sampel." }, 413, origin);
       }
@@ -72,6 +78,13 @@ export default {
             data: segment.data,
           },
         });
+        if (Array.isArray(segment.frames)) {
+          for (const frame of segment.frames.slice(0, 3)) {
+            if (typeof frame.data !== "string") continue;
+            parts.push({ text: "Frame visual pada sekitar detik " + (Number(segment.startSeconds) + Number(frame.offsetSeconds || 0)).toFixed(2) + " dari video asli:" });
+            parts.push({ inline_data: { mime_type: "image/jpeg", data: frame.data } });
+          }
+        }
       }
 
       const response = await fetch(
@@ -123,6 +136,8 @@ export default {
           title: String(clip.title || "Momen menarik").slice(0, 100),
           reason: String(clip.reason || "").slice(0, 240),
           hook: String(clip.hook || "").slice(0, 160),
+          score: Math.max(0, Math.min(100, Number(clip.score) || 0)),
+          category: String(clip.category || "Momen lucu").slice(0, 40),
         }))
         .filter((clip) => clip.end > clip.start)
         .slice(0, 8);
