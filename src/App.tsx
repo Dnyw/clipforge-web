@@ -3,7 +3,7 @@ import { FFmpeg } from '@ffmpeg/ffmpeg'
 import { fetchFile, toBlobURL } from '@ffmpeg/util'
 import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, LoaderCircle, Film, Clock3, AlertCircle } from 'lucide-react'
 
-const CORE = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd'
+const CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm'
 
 function timeLabel(value: number) {
   if (!Number.isFinite(value)) return '00:00'
