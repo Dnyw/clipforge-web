@@ -3,6 +3,8 @@ package com.clipforge.bridge
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +27,7 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
     private lateinit var apiStatus: TextView
     private lateinit var modelStatus: TextView
+    private lateinit var selectedModelStatus: TextView
     private lateinit var downloadStatus: TextView
     private lateinit var downloadProgress: ProgressBar
     private lateinit var downloadPercent: TextView
@@ -64,6 +67,7 @@ class MainActivity : Activity() {
 
         apiStatus = sectionText("LAYANAN API")
         modelStatus = sectionText("STATUS MODEL")
+        selectedModelStatus = sectionText("Model pilihan: belum dipilih")
         downloadStatus = sectionText("Unduhan belum dimulai")
         downloadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
@@ -86,6 +90,8 @@ class MainActivity : Activity() {
             handler.postDelayed({ getStatus() }, 700)
         }.also { startButton = it })
         content.addView(modelStatus)
+        content.addView(selectedModelStatus)
+        content.addView(actionButton("Pilih Model GGUF dari Penyimpanan") { openModelPicker() })
         content.addView(downloadStatus)
         content.addView(downloadProgress, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(12)
@@ -106,7 +112,7 @@ class MainActivity : Activity() {
         })
         content.addView(errorStatus)
         content.addView(TextView(this).apply {
-            text = "Model disimpan di penyimpanan internal aplikasi. Setelah unduhan selesai, muat model ke RAM. Untuk saat ini inferensi menggunakan CPU."
+            text = "Pilih file GGUF dari penyimpanan HP. File asli tidak dipindahkan atau dihapus; aplikasi hanya membuat salinan sementara di cache saat memuat model. Model unduhan lama tetap tersedia sebagai cadangan. Inferensi menggunakan CPU."
             textSize = 13f
             setTextColor(0xFF596579.toInt())
             setPadding(0, dp(18), 0, 0)
@@ -126,6 +132,41 @@ class MainActivity : Activity() {
         screenActive = false
         handler.removeCallbacks(pollTask)
         super.onPause()
+    }
+
+
+    private fun openModelPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/octet-stream", "application/x-gguf", "*/*"))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, PICK_MODEL_REQUEST)
+    }
+
+    @Deprecated("Deprecated in Android API, retained for compatibility with this simple Activity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_MODEL_REQUEST || resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        try {
+            val flags = data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION
+            contentResolver.takePersistableUriPermission(uri, flags)
+            val displayName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
+                } ?: "Model GGUF"
+            getSharedPreferences("model_selection", MODE_PRIVATE).edit()
+                .putString("selected_model_uri", uri.toString())
+                .putString("selected_model_name", displayName)
+                .apply()
+            selectedModelStatus.text = "Model pilihan: $displayName"
+            errorStatus.text = "Model dipilih. Tekan Muat Model ke RAM untuk memuatnya."
+            getStatus()
+        } catch (error: Exception) {
+            errorStatus.text = "Gagal menyimpan akses model: ${error.message ?: "izin ditolak"}"
+        }
     }
 
     private fun sectionText(initial: String) = TextView(this).apply {
@@ -206,7 +247,10 @@ class MainActivity : Activity() {
         val fraction = data.optDouble("downloadProgress", 0.0).coerceIn(0.0, 1.0)
         val percent = (fraction * 100).toInt()
 
-        modelStatus.text = if (exists) "Model: FILE TERSIMPAN" else "Model: BELUM ADA DI INTERNAL STORAGE"
+        modelStatus.text = if (exists) "Model cadangan aplikasi: FILE TERSIMPAN" else "Model cadangan aplikasi: BELUM ADA"
+        val externalSelected = data.optBoolean("externalModelSelected", false)
+        val selectedName = data.optString("selectedModel", "").takeUnless { it.isBlank() || it == "null" }
+        selectedModelStatus.text = if (externalSelected && selectedName != null) "Model pilihan: $selectedName" else "Model pilihan: belum dipilih (akan memakai model cadangan jika tersedia)"
         downloadStatus.text = when (state) {
             "downloading" -> "Mengunduh model…  ${formatBytes(bytes)} / ${formatBytes(total)}"
             "downloaded" -> "Unduhan selesai • ${formatBytes(bytes)}"
@@ -228,7 +272,7 @@ class MainActivity : Activity() {
             "failed" -> "Model: GAGAL DIMUAT"
             else -> "Model: BELUM DIMUAT KE RAM"
         }
-        loadButton.isEnabled = state == "downloaded" || exists
+        loadButton.isEnabled = externalSelected || state == "downloaded" || exists
         downloadButton.isEnabled = state != "downloading" && state != "downloaded" && !exists
 
         val error = data.optString("lastError", "")
