@@ -13,13 +13,15 @@ import org.json.JSONObject
 
 class BridgeService : Service() {
     private var server: LocalApiServer? = null
+    private var runtime: LocalAiRuntime? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
         try {
-            server = LocalApiServer().also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
+            runtime = LocalAiRuntime(this)
+            server = LocalApiServer(runtime!!).also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
         } catch (error: Exception) {
             stopSelf()
         }
@@ -30,6 +32,8 @@ class BridgeService : Service() {
     override fun onDestroy() {
         server?.stop()
         server = null
+        runtime?.close()
+        runtime = null
         super.onDestroy()
     }
 
@@ -45,7 +49,7 @@ class BridgeService : Service() {
     private fun buildNotification(): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("ClipForge AI Bridge aktif")
-            .setContentText("Local API berjalan pada perangkat ini")
+            .setContentText("AI lokal siap diunduh dan dijalankan")
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setOngoing(true)
             .build()
@@ -56,7 +60,7 @@ class BridgeService : Service() {
     }
 }
 
-private class LocalApiServer : NanoHTTPD("127.0.0.1", 8765) {
+private class LocalApiServer(private val runtime: LocalAiRuntime) : NanoHTTPD("127.0.0.1", 8765) {
     override fun serve(session: IHTTPSession): Response {
         val origin = session.headers["origin"].orEmpty()
         val allowedOrigin = if (
@@ -65,23 +69,39 @@ private class LocalApiServer : NanoHTTPD("127.0.0.1", 8765) {
             origin.startsWith("http://127.0.0.1")
         ) origin else "null"
 
-        val response = when (session.method) {
-            Method.OPTIONS -> newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
-            Method.GET -> when (session.uri) {
-                "/health" -> newFixedLengthResponse(
-                    Response.Status.OK,
-                    "application/json",
-                    JSONObject()
-                        .put("ok", true)
-                        .put("service", "clipforge-ai-bridge")
-                        .put("version", "0.1.0")
-                        .put("runtime", "bridge-only")
-                        .put("modelsReady", false)
-                        .toString()
-                )
-                else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{\"error\":\"not_found\"}")
+        val response = try {
+            when (session.method) {
+                Method.OPTIONS -> newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
+                Method.GET -> when (session.uri) {
+                    "/health" -> json(
+                        Response.Status.OK,
+                        runtime.status()
+                            .put("ok", true)
+                            .put("service", "clipforge-ai-bridge")
+                            .put("version", "0.2.0")
+                    )
+                    "/models/status" -> json(Response.Status.OK, runtime.status().put("ok", true))
+                    else -> json(Response.Status.NOT_FOUND, JSONObject().put("error", "not_found"))
+                }
+                Method.POST -> {
+                    val body = readJsonBody(session)
+                    when (session.uri) {
+                        "/models/download" -> json(Response.Status.ACCEPTED, runtime.startDownload().put("ok", true))
+                        "/models/load" -> json(Response.Status.ACCEPTED, runtime.startLoad().put("ok", true))
+                        "/infer" -> {
+                            val result = runtime.infer(body.optString("prompt", ""))
+                            json(
+                                if (result.optBoolean("ok")) Response.Status.OK else Response.Status.SERVICE_UNAVAILABLE,
+                                result
+                            )
+                        }
+                        else -> json(Response.Status.NOT_FOUND, JSONObject().put("error", "not_found"))
+                    }
+                }
+                else -> json(Response.Status.METHOD_NOT_ALLOWED, JSONObject().put("error", "method_not_allowed"))
             }
-            else -> newFixedLengthResponse(Response.Status.METHOD_NOT_ALLOWED, "application/json", "{\"error\":\"method_not_allowed\"}")
+        } catch (error: Exception) {
+            json(Response.Status.BAD_REQUEST, JSONObject().put("ok", false).put("error", error.message ?: "bad_request"))
         }
 
         response.addHeader("Access-Control-Allow-Origin", allowedOrigin)
@@ -92,4 +112,13 @@ private class LocalApiServer : NanoHTTPD("127.0.0.1", 8765) {
         response.addHeader("Cache-Control", "no-store")
         return response
     }
+
+    private fun readJsonBody(session: IHTTPSession): JSONObject {
+        val files = HashMap<String, String>()
+        session.parseBody(files)
+        return JSONObject(files["postData"].orEmpty().ifBlank { "{}" })
+    }
+
+    private fun json(status: Response.IStatus, value: JSONObject): Response =
+        newFixedLengthResponse(status, "application/json; charset=utf-8", value.toString())
 }
