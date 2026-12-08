@@ -33,8 +33,6 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      # GitHub-hosted Ubuntu runners already include Android SDK.
-      # Avoid setup-android@v3 defaulting to the removed "tools" package.
       - name: Install Android SDK and NDK packages
         shell: bash
         run: |
@@ -49,6 +47,12 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --install "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Install Vulkan shader compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc
+          command -v glslc
 
       - name: Fetch and prepare llama.kt runtime
         run: |
