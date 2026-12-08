@@ -33,13 +33,12 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Set up Android SDK and NDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            ndk;27.2.12479018
-            cmake;3.22.1
+
+      - name: Install Android SDK and NDK packages
+        run: |
+          sdkmanager --install "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
 
       - name: Fetch and prepare llama.kt runtime
         run: |
