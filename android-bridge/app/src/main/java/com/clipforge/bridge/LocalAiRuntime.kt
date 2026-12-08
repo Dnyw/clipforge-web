@@ -38,6 +38,10 @@ class LocalAiRuntime(context: Context) {
     @Volatile private var inferencePromptChars = 0
     @Volatile private var lastInferenceError: String? = null
     @Volatile private var inferenceStartedAtMs = 0L
+    @Volatile private var inferenceRequestId: String? = null
+    @Volatile private var inferenceResult: JSONObject? = null
+    private val inferenceExecutor = Executors.newSingleThreadExecutor()
+    private val inferenceJobLock = Any()
 
     fun startDownload(): JSONObject {
         synchronized(lock) {
@@ -196,6 +200,53 @@ class LocalAiRuntime(context: Context) {
         }
     }
 
+
+    /** Start inference without holding the HTTP connection open. Poll /infer/status for the result. */
+    fun startInference(prompt: String): JSONObject {
+        require(prompt.isNotBlank()) { "Prompt kosong" }
+        require(prompt.length <= 12000) { "Prompt terlalu panjang (maksimal 12.000 karakter)" }
+        synchronized(inferenceJobLock) {
+            if (inferenceState == "running" || inferenceState == "queued") {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("error", "Inferensi sebelumnya masih berjalan")
+                    .put("requestId", inferenceRequestId ?: JSONObject.NULL)
+            }
+            val requestId = java.util.UUID.randomUUID().toString()
+            inferenceRequestId = requestId
+            inferenceResult = null
+            inferenceState = "queued"
+            inferencePromptChars = prompt.length
+            inferenceTokenCount = 0
+            inferenceDurationMs = 0L
+            lastInferenceError = null
+            inferenceExecutor.execute {
+                val result = infer(prompt)
+                inferenceResult = result
+            }
+            return JSONObject()
+                .put("ok", true)
+                .put("accepted", true)
+                .put("requestId", requestId)
+                .put("state", "queued")
+        }
+    }
+
+    fun inferenceStatus(): JSONObject =
+        status().put("requestId", inferenceRequestId ?: JSONObject.NULL)
+            .put("result", inferenceResult ?: JSONObject.NULL)
+
+    fun cancelInference(): JSONObject {
+        val canCancel = inferenceState == "running" || inferenceState == "queued"
+        if (canCancel) {
+            engine?.interrupt()
+        }
+        return JSONObject()
+            .put("ok", canCancel)
+            .put("state", inferenceState)
+            .put("message", if (canCancel) "Permintaan berhenti dikirim" else "Tidak ada inferensi aktif")
+    }
+
     fun status(): JSONObject {
         val ready = loadState == "ready" && engine != null
         val inferenceElapsedMs = if (inferenceState == "running" && inferenceStartedAtMs > 0L) {
@@ -225,6 +276,7 @@ class LocalAiRuntime(context: Context) {
 
     fun close() {
         worker.shutdownNow()
+        inferenceExecutor.shutdownNow()
         synchronized(lock) {
             engine?.runCatching { free() }
             engine = null
