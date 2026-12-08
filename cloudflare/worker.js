@@ -52,6 +52,81 @@ export default {
 
     try {
       const body = await request.json();
+
+      if (new URL(request.url).pathname.endsWith('/speaker-track')) {
+        const duration = Number(body.duration);
+        const audio = body.audio;
+        const frames = Array.isArray(body.frames) ? body.frames : [];
+        if (!Number.isFinite(duration) || duration <= 0 || duration > 180 ||
+            typeof audio !== 'string' || !frames.length || frames.length > 45) {
+          return json({ error: "Data speaker tracking tidak valid." }, 400, origin);
+        }
+        const encodedSize = audio.length + frames.reduce((sum, frame) =>
+          sum + (typeof frame.data === 'string' ? frame.data.length : 0), 0);
+        if (encodedSize > 18 * 1024 * 1024) {
+          return json({ error: "Data analisis terlalu besar. Gunakan klip yang lebih pendek." }, 413, origin);
+        }
+        const parts = [
+          {
+            text: [
+              "Tugas: analisis speaker tracking untuk video vertikal.",
+              "Audio WAV berikut adalah audio lengkap klip dengan durasi " + duration.toFixed(2) + " detik.",
+              "Setiap gambar adalah frame dari klip yang sama, dengan timestamp relatif yang disertakan.",
+              "Tentukan posisi horizontal orang yang paling mungkin sedang berbicara pada setiap frame.",
+              "Gunakan bukti visual mulut/wajah dan konteks audio. Bandingkan frame berurutan untuk mengenali pergantian pembicara.",
+              "centerX adalah titik tengah wajah/pembicara dalam koordinat horizontal ternormalisasi 0 sampai 1; 0 paling kiri, 1 paling kanan.",
+              "Jika hanya satu orang terlihat, pilih orang tersebut. Jika tidak ada wajah atau pembicara tidak dapat dipastikan, gunakan centerX 0.5 dan confidence rendah.",
+              "Jangan mengarang orang yang tidak terlihat. Hindari perpindahan ekstrem jika bukti tidak jelas.",
+              "Kembalikan satu titik untuk SETIAP frame yang diberikan, urut sesuai timestamp. time harus sama persis dengan offsetSeconds frame.",
+              "Balas JSON saja: { \"points\": [ { \"time\": number, \"centerX\": number, \"confidence\": number } ] }.",
+              "confidence bernilai 0 sampai 1. Bahasa internal tidak perlu dijelaskan."
+            ].join("\n")
+          },
+          { inline_data: { mime_type: "audio/wav", data: audio } }
+        ];
+        for (const frame of frames) {
+          if (typeof frame.data !== 'string' || !Number.isFinite(Number(frame.offsetSeconds))) continue;
+          parts.push({ text: "Frame pada detik " + Number(frame.offsetSeconds).toFixed(3) + ":" });
+          parts.push({ inline_data: { mime_type: "image/jpeg", data: frame.data } });
+        }
+        const response = await fetchGeminiWithRetry(
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": env.GEMINI_API_KEY,
+            },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts }],
+              generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
+            }),
+          },
+        );
+        const result = await response.json();
+        if (!response.ok) {
+          return json({ error: result?.error?.message || "Gemini gagal menganalisis pembicara." }, response.status, origin);
+        }
+        const text = result?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim();
+        if (!text) return json({ error: "Gemini tidak mengembalikan data speaker tracking." }, 502, origin);
+        let parsed;
+        try { parsed = JSON.parse(text); }
+        catch { return json({ error: "Format hasil speaker tracking tidak valid." }, 502, origin); }
+        const points = (Array.isArray(parsed.points) ? parsed.points : [])
+          .filter(point => Number.isFinite(Number(point.time)) &&
+            Number.isFinite(Number(point.centerX)) &&
+            Number(point.time) >= 0 && Number(point.time) <= duration)
+          .map(point => ({
+            time: Math.max(0, Math.min(duration, Number(point.time))),
+            centerX: Math.max(0, Math.min(1, Number(point.centerX))),
+            confidence: Math.max(0, Math.min(1, Number(point.confidence) || 0)),
+          }))
+          .sort((a, b) => a.time - b.time)
+          .slice(0, 45);
+        if (!points.length) return json({ error: "Tidak ada posisi pembicara yang berhasil dianalisis." }, 502, origin);
+        return json({ points, model: "gemini-3.5-flash-lite" }, 200, origin);
+      }
+
       const duration = Number(body.duration);
       const segments = body.audioSegments;
       if (!Number.isFinite(duration) || duration <= 0 || !Array.isArray(segments) || !segments.length) {
