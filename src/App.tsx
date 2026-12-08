@@ -9,7 +9,8 @@ import {
   WavOutputFormat,
   Output,
 } from 'mediabunny'
-import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
+import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle, Settings2 } from 'lucide-react'
+import EngineManager from './components/EngineManager'
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
 type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
@@ -277,6 +278,13 @@ export default function App() {
   const [processLogs, setProcessLogs] = useState<ProcessLog[]>([])
   const [logPanelOpen, setLogPanelOpen] = useState(false)
   const [logPanelMinimized, setLogPanelMinimized] = useState(false)
+  const [activeEngine, setActiveEngine] = useState<'gemini' | 'local'>(() => localStorage.getItem('clipforge-active-engine') === 'local' ? 'local' : 'gemini')
+  const [engineManagerOpen, setEngineManagerOpen] = useState(false)
+
+  function changeEngine(engine: 'gemini' | 'local') {
+    setActiveEngine(engine)
+    localStorage.setItem('clipforge-active-engine', engine)
+  }
 
   function addLog(text: string, level: ProcessLog['level'] = 'info') {
     setProcessLogs(previous => [...previous, { id: Date.now() + Math.random(), time: new Date().toLocaleTimeString('id-ID'), text, level }].slice(-100))
@@ -306,6 +314,11 @@ export default function App() {
 
   async function analyzeWithAI() {
     if (!file || !duration || aiLoading) return
+    if (activeEngine === 'local') {
+      setAiMessage('Local AI sudah memiliki halaman pengelolaan model, tetapi integrasi analisis video lokal belum diaktifkan. Pilih Gemini untuk analisis saat ini.')
+      setEngineManagerOpen(true)
+      return
+    }
     setAiLoading(true)
     setLogPanelOpen(true)
     setLogPanelMinimized(false)
@@ -508,7 +521,7 @@ export default function App() {
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><div className="brand-icon"><Clapperboard size={21}/></div><div><b>ClipForge</b><small>WEB STUDIO</small></div></div>
-      <span className="local-pill"><span/> LOCAL EDITOR</span>
+      <button className="local-pill" onClick={() => setEngineManagerOpen(true)} style={{cursor:"pointer",background:"transparent",color:"inherit"}}><span/> AI ENGINE · {activeEngine === "local" ? "LOCAL" : "GEMINI"} <Settings2 size={13} style={{verticalAlign:"middle",marginLeft:5}}/></button>
     </header>
 
     <section className="hero">
@@ -538,8 +551,8 @@ export default function App() {
           }
         }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec video yang tidak didukung Firefox.')} /></div>
         <div className="trim-card">
-          <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>Gemini</span></div>
-          <p className="engine-ready">Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu.</p>
+          <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>{activeEngine === "local" ? "Local AI" : "Gemini"}</span></div>
+          <p className="engine-ready">{activeEngine === "local" ? "Local AI dipilih. Integrasi analyzer lokal sedang disiapkan; Gemini tidak akan dipanggil sebagai fallback otomatis." : "Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu."}</p>
           <button className="primary" onClick={analyzeWithAI} disabled={aiLoading || !duration || loading}>
             <Sparkles size={17}/>{aiLoading ? 'Menganalisis…' : 'Cari momen terbaik dengan AI'}
           </button>
@@ -606,5 +619,6 @@ export default function App() {
       </div>}
     </div>
     <footer>CLIPFORGE WEB <span>•</span> Built for creators</footer>
+    {engineManagerOpen && <EngineManager activeEngine={activeEngine} onEngineChange={changeEngine} onClose={() => setEngineManagerOpen(false)} />}
   </main>
 }
