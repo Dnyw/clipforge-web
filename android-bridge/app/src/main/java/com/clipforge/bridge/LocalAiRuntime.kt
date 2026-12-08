@@ -33,6 +33,7 @@ class LocalAiRuntime(context: Context) {
     @Volatile private var loadState = "not_loaded"
     @Volatile private var lastError: String? = null
     @Volatile private var engine: LlamaEngine? = null
+    @Volatile private var loadedModelUri: String? = null
 
     @Volatile private var inferenceState = "idle"
     @Volatile private var inferenceTokenCount = 0
@@ -110,8 +111,9 @@ class LocalAiRuntime(context: Context) {
     fun startLoad(): JSONObject {
         synchronized(lock) {
             if (loadState == "loading") return status()
-            if (engine != null && loadState == "ready") return status()
-            val selectedUri = modelPreferences.getString("selected_model_uri", null)?.let(Uri::parse)
+            val selectedUriString = modelPreferences.getString("selected_model_uri", null)
+            if (engine != null && loadState == "ready" && loadedModelUri == selectedUriString) return status()
+            val selectedUri = selectedUriString?.let(Uri::parse)
             if (selectedUri == null && (!modelFile.exists() || modelFile.length() < MIN_MODEL_BYTES)) {
                 lastError = "Pilih file GGUF atau unduh model terlebih dahulu"
                 loadState = "failed"
@@ -146,6 +148,7 @@ class LocalAiRuntime(context: Context) {
                     // Replace the active engine only after the new model loaded successfully.
                     engine?.free()
                     engine = candidate
+                    loadedModelUri = selectedUriString
                     loadState = "ready"
                 } catch (error: Exception) {
                     candidate?.runCatching { free() }
@@ -299,6 +302,7 @@ class LocalAiRuntime(context: Context) {
         synchronized(lock) {
             engine?.runCatching { free() }
             engine = null
+            loadedModelUri = null
             loadState = "not_loaded"
         }
     }
