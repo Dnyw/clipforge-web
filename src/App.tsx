@@ -9,7 +9,9 @@ import {
   WavOutputFormat,
   Output,
 } from 'mediabunny'
-import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
+import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle, Settings2 } from 'lucide-react'
+import EngineManager from './components/EngineManager'
+import { analyzeVideoLocally } from './engines/localAnalyzer'
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
 type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
@@ -277,6 +279,13 @@ export default function App() {
   const [processLogs, setProcessLogs] = useState<ProcessLog[]>([])
   const [logPanelOpen, setLogPanelOpen] = useState(false)
   const [logPanelMinimized, setLogPanelMinimized] = useState(false)
+  const [activeEngine, setActiveEngine] = useState<'gemini' | 'local'>(() => localStorage.getItem('clipforge-active-engine') === 'local' ? 'local' : 'gemini')
+  const [engineManagerOpen, setEngineManagerOpen] = useState(false)
+
+  function changeEngine(engine: 'gemini' | 'local') {
+    setActiveEngine(engine)
+    localStorage.setItem('clipforge-active-engine', engine)
+  }
 
   function addLog(text: string, level: ProcessLog['level'] = 'info') {
     setProcessLogs(previous => [...previous, { id: Date.now() + Math.random(), time: new Date().toLocaleTimeString('id-ID'), text, level }].slice(-100))
@@ -306,6 +315,31 @@ export default function App() {
 
   async function analyzeWithAI() {
     if (!file || !duration || aiLoading) return
+    if (activeEngine === 'local') {
+      setAiLoading(true)
+      setLogPanelOpen(true)
+      setLogPanelMinimized(false)
+      setProcessLogs([])
+      setAiClips([])
+      addLog('Memulai analisis Local AI: Whisper Tiny + Qwen 2.5.')
+      setAiMessage('Menyiapkan model AI lokal…')
+      try {
+        const clips = await analyzeVideoLocally(file, duration, message => {
+          setAiMessage(message)
+          addLog(message)
+        })
+        setAiClips(clips)
+        setAiMessage('Local AI selesai. ' + clips.length + ' rekomendasi klip ditemukan.')
+        addLog('Qwen selesai. ' + clips.length + ' rekomendasi klip ditemukan.', 'success')
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        setAiMessage('Local AI gagal: ' + detail)
+        addLog('Local AI gagal: ' + detail, 'error')
+      } finally {
+        setAiLoading(false)
+      }
+      return
+    }
     setAiLoading(true)
     setLogPanelOpen(true)
     setLogPanelMinimized(false)
@@ -410,9 +444,13 @@ export default function App() {
 
     try {
       addLog('Mengekstrak audio dan frame sampel dari klip terpilih.')
-      const speakerPoints = await analyzeSpeakerTrack(file, start, end)
-      addLog('Analisis pembicara selesai. ' + speakerPoints.length + ' titik tracking diterima.', 'success')
-      setMessage('Speaker tracking siap. Merender crop vertikal 9:16…')
+      const speakerPoints = activeEngine === 'gemini' ? await analyzeSpeakerTrack(file, start, end) : []
+      if (activeEngine === 'gemini') {
+        addLog('Analisis pembicara selesai. ' + speakerPoints.length + ' titik tracking diterima.', 'success')
+      } else {
+        addLog('Local AI: crop tengah digunakan. Face tracking lokal belum dipasang.', 'info')
+      }
+      setMessage('Menyiapkan crop vertikal 9:16…')
 
       const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
       const target = new BufferTarget()
@@ -508,7 +546,7 @@ export default function App() {
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><div className="brand-icon"><Clapperboard size={21}/></div><div><b>ClipForge</b><small>WEB STUDIO</small></div></div>
-      <span className="local-pill"><span/> LOCAL EDITOR</span>
+      <button className="local-pill" onClick={() => setEngineManagerOpen(true)} style={{cursor:"pointer",background:"transparent",color:"inherit"}}><span/> AI ENGINE · {activeEngine === "local" ? "LOCAL" : "GEMINI"} <Settings2 size={13} style={{verticalAlign:"middle",marginLeft:5}}/></button>
     </header>
 
     <section className="hero">
@@ -538,8 +576,8 @@ export default function App() {
           }
         }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec video yang tidak didukung Firefox.')} /></div>
         <div className="trim-card">
-          <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>Gemini</span></div>
-          <p className="engine-ready">Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu.</p>
+          <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>{activeEngine === "local" ? "Local AI" : "Gemini"}</span></div>
+          <p className="engine-ready">{activeEngine === "local" ? "Local AI aktif. Whisper mentranskripsi audio dan Qwen memilih momen; proses berjalan di browser tanpa fallback Gemini." : "Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu."}</p>
           <button className="primary" onClick={analyzeWithAI} disabled={aiLoading || !duration || loading}>
             <Sparkles size={17}/>{aiLoading ? 'Menganalisis…' : 'Cari momen terbaik dengan AI'}
           </button>
@@ -569,7 +607,7 @@ export default function App() {
           {loading && <div className="progress"><div style={{width: `${progress}%`}}/></div>}
           {exportUrl && <div className="result"><video src={exportUrl} controls playsInline/><a className="download" href={exportUrl} download={exportName}><Download size={17}/> Simpan MP4</a></div>}
           {message && <p className="notice"><AlertCircle size={15}/>{message}</p>}
-          <p className="engine-ready">Audio dan frame dianalisis untuk speaker tracking. Crop 9:16 dirender langsung ke MP4.</p>
+          <p className="engine-ready">{activeEngine === 'gemini' ? 'Audio dan frame dianalisis untuk speaker tracking. Crop 9:16 dirender langsung ke MP4.' : 'Local AI memakai crop tengah. Render 9:16 tetap dilakukan langsung di browser; face tracking lokal belum tersedia.'}</p>
         </div>
       </div>}
 
@@ -606,5 +644,6 @@ export default function App() {
       </div>}
     </div>
     <footer>CLIPFORGE WEB <span>•</span> Built for creators</footer>
+    {engineManagerOpen && <EngineManager activeEngine={activeEngine} onEngineChange={changeEngine} onClose={() => setEngineManagerOpen(false)} />}
   </main>
 }
