@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import SubtitleEditor from './SubtitleEditor'
 import {
   ALL_FORMATS,
   BlobSource,
@@ -10,10 +9,9 @@ import {
   WavOutputFormat,
   Output,
 } from 'mediabunny'
-import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
+import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
-type SubtitleLine = { start: number; end: number; text: string }
 type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
 
 const AI_WORKER_URL = 'https://clipforge-ai.deniiw78.workers.dev/'
@@ -189,9 +187,6 @@ export default function App() {
   const [file, setFile] = useState<File | null>(null)
   const [videoUrl, setVideoUrl] = useState('')
   const [duration, setDuration] = useState(0)
-  const [subtitleLines, setSubtitleLines] = useState<SubtitleLine[]>([])
-  const [previewTime, setPreviewTime] = useState(0)
-  const [showCaptions, setShowCaptions] = useState(true)
   const [start, setStart] = useState(0)
   const [end, setEnd] = useState(30)
   const [loading, setLoading] = useState(false)
@@ -225,7 +220,6 @@ export default function App() {
     setExportUrl('')
     setExportName('')
     setAiClips([])
-    setSubtitleLines([])
     setAiMessage('')
     setDuration(0)
     setMessage('Video dipilih. Browser sedang membaca informasi durasi…')
@@ -421,7 +415,7 @@ export default function App() {
 
       {videoUrl && <div className="editor">
         <div className="section-heading"><div><span className="step">02</span><h2>Preview & trim</h2></div><span className="muted">{duration ? timeLabel(duration) : 'Membaca durasi…'}</span></div>
-        <div className="video-frame"><video ref={videoRef} src={videoUrl} controls playsInline preload="metadata" onTimeUpdate={e => setPreviewTime(e.currentTarget.currentTime)} onLoadedMetadata={e => {
+        <div className="video-frame"><video ref={videoRef} src={videoUrl} controls playsInline preload="metadata" onLoadedMetadata={e => {
           const d = e.currentTarget.duration
           if (Number.isFinite(d) && d > 0) {
             setDuration(d); setEnd(Math.min(30, d))
@@ -429,7 +423,7 @@ export default function App() {
           } else {
             setMessage('Durasi video tidak terbaca. Coba buka file MP4 lain atau periksa codec video.')
           }
-        }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec video yang tidak didukung Firefox.')} />{showCaptions && (() => { const line = subtitleLines.find(item => previewTime >= item.start && previewTime <= item.end); if (!line) return null; const words = line.text.split(/\s+/); const progress = Math.max(0, Math.min(0.999, (previewTime - line.start) / Math.max(0.05, line.end - line.start))); const active = Math.floor(progress * words.length); return <div className="caption-overlay" aria-live="off">{words.map((word, index) => <span key={index} className={index === active ? 'caption-word active' : 'caption-word'}>{word} </span>)}</div> })()}</div>
+        }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec video yang tidak didukung Firefox.')} /></div>
         <div className="trim-card">
           <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>Gemini</span></div>
           <p className="engine-ready">Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu.</p>
@@ -448,7 +442,7 @@ export default function App() {
           </div>}
         </div>
 
-        {file && <><div className="caption-settings"><b>Dynamic Caption Preview</b><label><input type="checkbox" checked={showCaptions} onChange={e => setShowCaptions(e.target.checked)}/> Tampilkan subtitle di preview</label><span>Putih tebal · highlight cyan · outline hitam</span></div><SubtitleEditor file={file} duration={duration} clipStart={start} clipEnd={end} onLinesChange={setSubtitleLines}/></>}
+        
 
         <div className="trim-card">
           <div className="trim-title"><Scissors size={17}/><b>Clip range</b><span>{timeLabel(end-start)} selected</span></div>
@@ -477,7 +471,7 @@ export default function App() {
       <div className="coming-head"><Sparkles size={18}/><b>AI CLIP ASSISTANT</b><span>GEMINI BETA</span></div>
       <h3>Temukan momen terbaik secara otomatis.</h3>
       <p>AI menganalisis sampel audio dan gambar pilihan. Video asli tetap berada di perangkatmu.</p>
-      <div className="coming-items"><span><Captions size={15}/> Auto subtitle</span><span><Scissors size={15}/> Smart clip suggestions</span><span><Smartphone size={15}/> 9:16 reframing</span></div>
+      <div className="coming-items"><span><Scissors size={15}/> AI Auto Clip</span><span><Film size={15}/> Smart Director · hard cut</span><span><Smartphone size={15}/> Format 9:16 dipertahankan</span></div>
     </section>
     <div style={{position:'fixed',right:14,bottom:14,zIndex:50,width:logPanelOpen ? 'min(390px, calc(100vw - 28px))' : 'auto',fontFamily:'inherit'}}>
       {!logPanelOpen ? <button onClick={() => { setLogPanelOpen(true); setLogPanelMinimized(false) }} style={{border:0,borderRadius:999,padding:'11px 16px',background:'#20252d',color:'#fff',boxShadow:'0 4px 18px #0003',fontWeight:700,cursor:'pointer'}}>☷ Progres & Log {processLogs.length ? '(' + processLogs.length + ')' : ''}</button> : <div style={{background:'var(--panel, #fff)',color:'var(--text, #20252d)',border:'1px solid var(--line, #d9dce2)',borderRadius:14,boxShadow:'0 8px 30px #0003',overflow:'hidden'}}>
