@@ -1,56 +1,181 @@
 import { pipeline } from '@huggingface/transformers'
 
-const MODEL_ID = 'onnx-community/Qwen2.5-0.5B-Instruct'
+const LLM_ID = 'onnx-community/Qwen2.5-0.5B-Instruct'
+const ASR_ID = 'onnx-community/whisper-tiny'
 let generator: any = null
-let loading = false
+let transcriber: any = null
+let gpuDevice: 'webgpu' | 'wasm' = 'wasm'
 
-self.onmessage = async (event: MessageEvent<{ type: 'install' | 'test' }>) => {
-  const { type } = event.data
+type Request = {
+  id: number
+  type: 'load-llm' | 'load-asr' | 'test-llm' | 'transcribe' | 'recommend'
+  audio?: ArrayBuffer
+  offset?: number
+  duration?: number
+  transcript?: { start: number; end: number; text: string }[]
+}
+
+function send(id: number, type: string, payload: Record<string, unknown> = {}) {
+  self.postMessage({ id, type, ...payload })
+}
+
+async function loadLLM(id: number) {
+  if (generator) return
+  send(id, 'status', { message: 'Memuat Qwen 2.5 0.5B…' })
   try {
-    if (!generator) {
-      if (loading) return
-      loading = true
-      self.postMessage({ type: 'status', status: 'downloading', message: 'Memuat model Qwen 2.5 0.5B (quantized Q4)…' })
-      try {
-        generator = await pipeline('text-generation', MODEL_ID, {
-          dtype: 'q4',
-          device: 'webgpu',
-          progress_callback: (progress: any) => {
-            self.postMessage({ type: 'progress', progress })
-          },
-        })
-      } catch (gpuError) {
-        self.postMessage({ type: 'status', status: 'fallback', message: 'WebGPU tidak tersedia untuk model ini. Mencoba WebAssembly/CPU…' })
-        generator = await pipeline('text-generation', MODEL_ID, {
-          dtype: 'q4',
-          progress_callback: (progress: any) => {
-            self.postMessage({ type: 'progress', progress })
-          },
-        })
-      } finally {
-        loading = false
-      }
-      self.postMessage({ type: 'status', status: 'installed', message: 'Model berhasil dimuat. File model tersimpan pada cache browser Transformers.js.' })
+    generator = await pipeline('text-generation', LLM_ID, {
+      dtype: 'q4',
+      device: 'webgpu',
+      progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
+    })
+    gpuDevice = 'webgpu'
+  } catch {
+    send(id, 'status', { message: 'WebGPU tidak kompatibel. Beralih ke WASM/CPU…' })
+    generator = await pipeline('text-generation', LLM_ID, {
+      dtype: 'q4',
+      progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
+    })
+    gpuDevice = 'wasm'
+  }
+}
+
+async function loadASR(id: number) {
+  if (transcriber) return
+  send(id, 'status', { message: 'Memuat Whisper Tiny multilingual…' })
+  try {
+    transcriber = await pipeline('automatic-speech-recognition', ASR_ID, {
+      dtype: 'q4',
+      device: 'webgpu',
+      progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
+    })
+  } catch {
+    send(id, 'status', { message: 'Whisper memakai WASM/CPU…' })
+    transcriber = await pipeline('automatic-speech-recognition', ASR_ID, {
+      dtype: 'q4',
+      progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
+    })
+  }
+}
+
+function wavToFloat32(buffer: ArrayBuffer): Float32Array {
+  const view = new DataView(buffer)
+  let offset = 12
+  let dataOffset = -1
+  let dataSize = 0
+  while (offset + 8 <= view.byteLength) {
+    const id = String.fromCharCode(view.getUint8(offset), view.getUint8(offset + 1), view.getUint8(offset + 2), view.getUint8(offset + 3))
+    const size = view.getUint32(offset + 4, true)
+    if (id === 'data') {
+      dataOffset = offset + 8
+      dataSize = Math.min(size, view.byteLength - dataOffset)
+      break
+    }
+    offset += 8 + size + (size % 2)
+  }
+  if (dataOffset < 0 || dataSize < 2) throw new Error('Data WAV tidak ditemukan.')
+  const samples = new Float32Array(Math.floor(dataSize / 2))
+  for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(dataOffset + i * 2, true) / 32768
+  return samples
+}
+
+function extractGeneratedText(output: any): string {
+  const generated = output?.[0]?.generated_text
+  if (typeof generated === 'string') return generated
+  if (Array.isArray(generated)) return String(generated[generated.length - 1]?.content ?? '')
+  return String(generated ?? '')
+}
+
+function parseClips(text: string, duration: number) {
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) throw new Error('Model tidak menghasilkan JSON rekomendasi yang valid. Coba ulangi analisis.')
+  const parsed = JSON.parse(text.slice(start, end + 1))
+  const raw = Array.isArray(parsed.clips) ? parsed.clips : []
+  const clips = raw.map((clip: any) => ({
+    start: Math.max(0, Math.min(duration - 1, Number(clip.start))),
+    end: Math.max(0, Math.min(duration, Number(clip.end))),
+    title: String(clip.title || 'Momen menarik'),
+    reason: String(clip.reason || ''),
+    hook: String(clip.hook || ''),
+    score: Math.max(0, Math.min(100, Number(clip.score) || 0)),
+    category: String(clip.category || 'Highlight'),
+  })).filter((clip: any) => Number.isFinite(clip.start) && Number.isFinite(clip.end) && clip.end > clip.start + 5)
+  if (!clips.length) throw new Error('Belum ada rekomendasi klip valid dari transkrip. Coba video dengan percakapan lebih jelas.')
+  return clips.slice(0, 8)
+}
+
+self.onmessage = async (event: MessageEvent<Request>) => {
+  const request = event.data
+  const id = request.id
+  try {
+    if (request.type === 'load-llm' || request.type === 'test-llm' || request.type === 'recommend') {
+      await loadLLM(id)
+    }
+    if (request.type === 'load-asr' || request.type === 'transcribe') {
+      await loadASR(id)
     }
 
-    if (type === 'test') {
-      self.postMessage({ type: 'status', status: 'testing', message: 'Menjalankan uji inferensi lokal…' })
-      const output = await generator(
-        'Kamu adalah asisten analisis video. Balas dalam bahasa Indonesia: model lokal aktif.',
-        { max_new_tokens: 48, temperature: 0.2 },
-      )
-      const generated = output?.[0]?.generated_text
-      const answer = typeof generated === 'string'
-        ? generated
-        : Array.isArray(generated)
-          ? String(generated[generated.length - 1]?.content ?? '')
-          : JSON.stringify(generated ?? output)
-      self.postMessage({ type: 'test-result', answer })
-    } else {
-      self.postMessage({ type: 'status', status: 'installed', message: 'Model siap digunakan di sesi browser ini.' })
+    if (request.type === 'load-llm' || request.type === 'load-asr') {
+      send(id, 'done', { message: 'Model berhasil dimuat dan masuk cache browser.', device: gpuDevice })
+      return
+    }
+
+    if (request.type === 'test-llm') {
+      const output = await generator('Balas singkat dalam bahasa Indonesia: Model AI lokal ClipForge aktif.', {
+        max_new_tokens: 48, temperature: 0.2,
+      })
+      send(id, 'test-result', { answer: extractGeneratedText(output), device: gpuDevice })
+      return
+    }
+
+    if (request.type === 'transcribe') {
+      if (!request.audio) throw new Error('Audio untuk transkripsi tidak tersedia.')
+      const samples = wavToFloat32(request.audio)
+      const result = await transcriber(samples, {
+        sampling_rate: 16000,
+        language: 'indonesian',
+        task: 'transcribe',
+        chunk_length_s: 30,
+        stride_length_s: 5,
+        return_timestamps: true,
+      })
+      const chunks = Array.isArray(result.chunks) ? result.chunks : []
+      const transcript = chunks.length
+        ? chunks.map((chunk: any) => ({
+            start: (Number(chunk.timestamp?.[0]) || 0) + (request.offset || 0),
+            end: (Number(chunk.timestamp?.[1]) || Number(chunk.timestamp?.[0]) || 0) + (request.offset || 0),
+            text: String(chunk.text || '').trim(),
+          })).filter((chunk: any) => chunk.text)
+        : [{ start: request.offset || 0, end: (request.offset || 0) + (request.duration || 0), text: String(result.text || '').trim() }]
+      send(id, 'transcript', { transcript })
+      return
+    }
+
+    if (request.type === 'recommend') {
+      const transcript = request.transcript || []
+      if (!transcript.length) throw new Error('Transkrip kosong. Tidak ada bahan untuk dianalisis.')
+      const compact = transcript.map(item => '[' + item.start.toFixed(1) + '-' + item.end.toFixed(1) + 's] ' + item.text).join('\n')
+      const prompt = [
+        'Kamu adalah editor video Shorts berbahasa Indonesia.',
+        'Pilih maksimal 8 momen paling menarik dari transkrip berikut.',
+        'Utamakan cerita yang punya hook, kejutan, opini kuat, humor, fakta mengejutkan, atau penjelasan yang utuh.',
+        'Jangan mengarang ucapan atau kejadian. Gunakan rentang waktu berdasarkan timestamp transkrip.',
+        'Setiap klip idealnya 20 sampai 60 detik. Jika isi yang tersedia lebih pendek, jangan memaksakan durasi.',
+        'Balas HANYA JSON valid tanpa markdown dengan bentuk:',
+        '{"clips":[{"start":12.0,"end":48.0,"title":"judul singkat","reason":"alasan","hook":"kalimat pembuka","score":85,"category":"Story"}]}',
+        'Durasi video: ' + request.duration + ' detik.',
+        'TRANSKRIP:',
+        compact,
+      ].join('\n\n')
+      const output = await generator(prompt, {
+        max_new_tokens: 700,
+        temperature: 0.25,
+        do_sample: false,
+      })
+      const text = extractGeneratedText(output)
+      send(id, 'recommendations', { clips: parseClips(text, Number(request.duration) || 0), raw: text, device: gpuDevice })
     }
   } catch (error) {
-    loading = false
-    self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+    send(id, 'error', { message: error instanceof Error ? error.message : String(error) })
   }
 }
