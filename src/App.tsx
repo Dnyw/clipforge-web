@@ -13,6 +13,83 @@ import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, C
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
 type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
+type SpeakerPoint = { time: number; centerX: number; confidence: number }
+
+async function extractClipAudio(file: File, start: number, end: number): Promise<ArrayBuffer> {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
+  const target = new BufferTarget()
+  const output = new Output({ format: new WavOutputFormat(), target })
+  const conversion = await Conversion.init({
+    input, output, tracks: 'primary',
+    trim: { start, end },
+    video: { discard: true },
+    audio: { sampleRate: 16000 },
+  })
+  if (!conversion.isValid) throw new Error('Audio video tidak dapat dibaca untuk analisis pembicara.')
+  await conversion.execute()
+  if (!target.buffer || target.buffer.byteLength < 1000) throw new Error('Track audio kosong atau tidak tersedia.')
+  return target.buffer
+}
+
+async function captureSpeakerFrames(file: File, start: number, duration: number): Promise<{ offsetSeconds: number; data: string }[]> {
+  const video = document.createElement('video')
+  const url = URL.createObjectURL(file)
+  video.preload = 'auto'
+  video.muted = true
+  video.playsInline = true
+  video.src = url
+  try {
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve()
+      video.onerror = () => reject(new Error('Gagal membaca frame untuk speaker tracking.'))
+      video.load()
+    })
+    const count = Math.min(45, Math.max(12, Math.ceil(duration / 2)))
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 180
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Canvas tidak tersedia untuk speaker tracking.')
+    const frames: { offsetSeconds: number; data: string }[] = []
+    for (let i = 0; i < count; i++) {
+      const offsetSeconds = Math.min(duration - 0.04, (i + 0.5) * duration / count)
+      const seek = Math.min(video.duration - 0.04, start + offsetSeconds)
+      await new Promise<void>((resolve, reject) => {
+        const timeout = window.setTimeout(() => reject(new Error('Timeout saat mengambil frame speaker tracking.')), 12000)
+        video.onseeked = () => { window.clearTimeout(timeout); resolve() }
+        video.currentTime = Math.max(0, seek)
+      })
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const data = canvas.toDataURL('image/jpeg', 0.48).split(',')[1]
+      if (data) frames.push({ offsetSeconds, data })
+    }
+    return frames
+  } finally {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+    URL.revokeObjectURL(url)
+  }
+}
+
+async function analyzeSpeakerTrack(file: File, start: number, end: number): Promise<SpeakerPoint[]> {
+  const duration = end - start
+  const [audio, frames] = await Promise.all([
+    extractClipAudio(file, start, end),
+    captureSpeakerFrames(file, start, duration),
+  ])
+  const response = await fetch(AI_WORKER_URL + 'speaker-track', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ duration, audio: bufferToBase64(audio), frames }),
+  })
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.error || 'Analisis pembicara gagal (' + response.status + ').')
+  const points = Array.isArray(result.points) ? result.points as SpeakerPoint[] : []
+  if (!points.length) throw new Error('AI belum dapat menentukan posisi pembicara dari klip ini.')
+  return points
+}
+
 
 const AI_WORKER_URL = 'https://clipforge-ai.deniiw78.workers.dev/'
 
@@ -326,69 +403,96 @@ export default function App() {
     setLoading(true)
     setLogPanelOpen(true)
     setLogPanelMinimized(false)
-    addLog('Memulai export MP4.')
+    addLog('Memulai proses editor: analisis pembicara, crop dinamis, dan render MP4.')
     setProgress(0)
     setExportUrl('')
-    setMessage('Menyiapkan mesin pemotong video…')
+    setMessage('Menganalisis audio dan posisi pembicara…')
 
     try {
-      // BlobSource reads the selected file in ranges instead of copying the
-      // complete source video into a virtual filesystem.
-      const input = new Input({
-        source: new BlobSource(file),
-        formats: ALL_FORMATS,
-      })
+      addLog('Mengekstrak audio dan frame sampel dari klip terpilih.')
+      const speakerPoints = await analyzeSpeakerTrack(file, start, end)
+      addLog('Analisis pembicara selesai. ' + speakerPoints.length + ' titik tracking diterima.', 'success')
+      setMessage('Speaker tracking siap. Merender crop vertikal 9:16…')
+
+      const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
       const target = new BufferTarget()
-      const output = new Output({
-        format: new Mp4OutputFormat(),
-        target,
-      })
+      const output = new Output({ format: new Mp4OutputFormat(), target })
+      const canvas = document.createElement('canvas')
+      canvas.width = 720
+      canvas.height = 1280
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Canvas renderer tidak tersedia di browser ini.')
+
+      const orderedPoints = [...speakerPoints]
+        .filter(point => Number.isFinite(point.time) && Number.isFinite(point.centerX))
+        .sort((a, b) => a.time - b.time)
+      const getCenterX = (time: number) => {
+        if (!orderedPoints.length) return 0.5
+        if (time <= orderedPoints[0].time) return orderedPoints[0].centerX
+        if (time >= orderedPoints[orderedPoints.length - 1].time) return orderedPoints[orderedPoints.length - 1].centerX
+        let right = orderedPoints.findIndex(point => point.time >= time)
+        if (right <= 0) right = 1
+        const leftPoint = orderedPoints[right - 1]
+        const rightPoint = orderedPoints[right]
+        const span = Math.max(0.001, rightPoint.time - leftPoint.time)
+        const amount = Math.max(0, Math.min(1, (time - leftPoint.time) / span))
+        return leftPoint.centerX + (rightPoint.centerX - leftPoint.centerX) * amount
+      }
 
       const conversion = await Conversion.init({
         input,
         output,
         tracks: 'primary',
         trim: { start, end },
-        // Bake a centered 9:16 crop into the exported MP4.
-        // A transformation requires video re-encoding; audio can still be copied when possible.
         video: {
-          width: 720,
-          height: 1280,
-          fit: 'cover',
           forceTranscode: true,
           hardwareAcceleration: 'prefer-hardware',
+          processedWidth: 720,
+          processedHeight: 1280,
+          process: sample => {
+            const frame = sample.toVideoFrame()
+            const sourceWidth = frame.displayWidth
+            const sourceHeight = frame.displayHeight
+            const cropWidth = Math.min(sourceWidth, sourceHeight * 9 / 16)
+            const cropHeight = cropWidth * 16 / 9
+            const rawTime = sample.timestamp
+            const clipTime = rawTime >= start - 0.05 ? rawTime - start : rawTime
+            const centerX = Math.max(0, Math.min(1, getCenterX(clipTime)))
+            const left = Math.max(0, Math.min(sourceWidth - cropWidth, centerX * sourceWidth - cropWidth / 2))
+            const top = Math.max(0, (sourceHeight - cropHeight) / 2)
+            ctx.drawImage(frame, left, top, cropWidth, cropHeight, 0, 0, 720, 1280)
+            frame.close()
+            return canvas
+          },
         },
         copy: { mode: 'preferred' },
       })
 
       if (!conversion.isValid) {
         const reasons = conversion.discardedTracks.map(track => track.reason).join(', ')
-        throw new Error(`Track video/audio tidak dapat diproses oleh browser. ${reasons}`)
+        throw new Error('Track video/audio tidak dapat diproses. ' + reasons)
       }
 
       conversion.onProgress = value => {
         setProgress(Math.min(99, Math.round(value * 100)))
-        if (Math.round(value * 100) % 10 === 0) addLog('Export video: ' + Math.round(value * 100) + '%.')
-        setMessage('Memproses klip menjadi MP4…')
+        const percent = Math.round(value * 100)
+        if (percent % 10 === 0) addLog('Render MP4: ' + percent + '%.')
+        setMessage('Merender video vertikal dengan speaker tracking…')
       }
 
       await conversion.execute()
-
       const buffer = target.buffer
-      if (!buffer || buffer.byteLength === 0) {
-        throw new Error('File hasil kosong. Coba pilih bagian video yang lain.')
-      }
-
+      if (!buffer || buffer.byteLength === 0) throw new Error('File hasil kosong. Coba klip yang lebih pendek.')
       const blob = new Blob([buffer], { type: 'video/mp4' })
-      setExportName(`clipforge-${Date.now()}.mp4`)
+      setExportName('clipforge-' + Date.now() + '.mp4')
       setExportUrl(URL.createObjectURL(blob))
-      addLog('Export MP4 berhasil dibuat.', 'success')
+      addLog('Render MP4 9:16 dengan crop pembicara berhasil.', 'success')
       setProgress(100)
-      setMessage('Klip MP4 berhasil dibuat. Periksa hasilnya sebelum menyimpan.')
+      setMessage('Editing selesai. Periksa preview MP4, lalu tekan Simpan MP4.')
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      addLog('Export gagal: ' + detail, 'error')
-      setMessage(`Export gagal: ${detail}. Pastikan Firefox diperbarui, lalu coba klip yang lebih pendek.`)
+      addLog('Editing gagal: ' + detail, 'error')
+      setMessage('Editing gagal: ' + detail + '. Coba lagi dengan klip lebih pendek atau pastikan video memiliki audio.')
     } finally {
       setLoading(false)
     }
@@ -461,11 +565,11 @@ export default function App() {
             <label>Start (detik)<input type="number" min="0" max={duration} value={start} onChange={e => clampStart(Number(e.target.value))}/></label>
             <label>End (detik)<input type="number" min="0" max={duration} value={end} onChange={e => clampEnd(Number(e.target.value))}/></label>
           </div>
-          <button className="primary" onClick={exportClip} disabled={loading || !duration}><Scissors size={17}/>{loading ? 'Memproses klip…' : 'Export clip MP4'}</button>
+          <button className="primary" onClick={exportClip} disabled={loading || !duration}><Scissors size={17}/>{loading ? 'Mengedit video…' : 'Ekspor MP4 · Mulai editing'}</button>
           {loading && <div className="progress"><div style={{width: `${progress}%`}}/></div>}
           {exportUrl && <div className="result"><video src={exportUrl} controls playsInline/><a className="download" href={exportUrl} download={exportName}><Download size={17}/> Simpan MP4</a></div>}
           {message && <p className="notice"><AlertCircle size={15}/>{message}</p>}
-          <p className="engine-ready">Mediabunny membaca sumber video secara bertahap. Hasil klip disiapkan sebagai MP4 di perangkat.</p>
+          <p className="engine-ready">Audio dan frame dianalisis untuk speaker tracking. Crop 9:16 dirender langsung ke MP4.</p>
         </div>
       </div>}
 
