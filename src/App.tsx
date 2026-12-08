@@ -11,6 +11,7 @@ import {
 } from 'mediabunny'
 import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle, Settings2 } from 'lucide-react'
 import EngineManager from './components/EngineManager'
+import { analyzeVideoLocally } from './engines/localAnalyzer'
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
 type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
@@ -315,8 +316,28 @@ export default function App() {
   async function analyzeWithAI() {
     if (!file || !duration || aiLoading) return
     if (activeEngine === 'local') {
-      setAiMessage('Local AI sudah memiliki halaman pengelolaan model, tetapi integrasi analisis video lokal belum diaktifkan. Pilih Gemini untuk analisis saat ini.')
-      setEngineManagerOpen(true)
+      setAiLoading(true)
+      setLogPanelOpen(true)
+      setLogPanelMinimized(false)
+      setProcessLogs([])
+      setAiClips([])
+      addLog('Memulai analisis Local AI: Whisper Tiny + Qwen 2.5.')
+      setAiMessage('Menyiapkan model AI lokal…')
+      try {
+        const clips = await analyzeVideoLocally(file, duration, message => {
+          setAiMessage(message)
+          addLog(message)
+        })
+        setAiClips(clips)
+        setAiMessage('Local AI selesai. ' + clips.length + ' rekomendasi klip ditemukan.')
+        addLog('Qwen selesai. ' + clips.length + ' rekomendasi klip ditemukan.', 'success')
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        setAiMessage('Local AI gagal: ' + detail)
+        addLog('Local AI gagal: ' + detail, 'error')
+      } finally {
+        setAiLoading(false)
+      }
       return
     }
     setAiLoading(true)
@@ -423,9 +444,13 @@ export default function App() {
 
     try {
       addLog('Mengekstrak audio dan frame sampel dari klip terpilih.')
-      const speakerPoints = await analyzeSpeakerTrack(file, start, end)
-      addLog('Analisis pembicara selesai. ' + speakerPoints.length + ' titik tracking diterima.', 'success')
-      setMessage('Speaker tracking siap. Merender crop vertikal 9:16…')
+      const speakerPoints = activeEngine === 'gemini' ? await analyzeSpeakerTrack(file, start, end) : []
+      if (activeEngine === 'gemini') {
+        addLog('Analisis pembicara selesai. ' + speakerPoints.length + ' titik tracking diterima.', 'success')
+      } else {
+        addLog('Local AI: crop tengah digunakan. Face tracking lokal belum dipasang.', 'info')
+      }
+      setMessage('Menyiapkan crop vertikal 9:16…')
 
       const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
       const target = new BufferTarget()
@@ -582,7 +607,7 @@ export default function App() {
           {loading && <div className="progress"><div style={{width: `${progress}%`}}/></div>}
           {exportUrl && <div className="result"><video src={exportUrl} controls playsInline/><a className="download" href={exportUrl} download={exportName}><Download size={17}/> Simpan MP4</a></div>}
           {message && <p className="notice"><AlertCircle size={15}/>{message}</p>}
-          <p className="engine-ready">Audio dan frame dianalisis untuk speaker tracking. Crop 9:16 dirender langsung ke MP4.</p>
+          <p className="engine-ready">{activeEngine === 'gemini' ? 'Audio dan frame dianalisis untuk speaker tracking. Crop 9:16 dirender langsung ke MP4.' : 'Local AI memakai crop tengah saat ini. Render 9:16 tetap dilakukan langsung di browser.'}</p>
         </div>
       </div>}
 
