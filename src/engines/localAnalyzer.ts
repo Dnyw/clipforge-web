@@ -6,6 +6,19 @@ type WorkerReply = { id: number; type: string; message?: string; progress?: any;
 
 function waitForReply(worker: Worker, id: number, onProgress?: (message: string) => void): Promise<WorkerReply> {
   return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      worker.removeEventListener('message', handle)
+      worker.removeEventListener('error', handleError)
+      worker.removeEventListener('messageerror', handleMessageError)
+    }
+    const handleError = (event: ErrorEvent) => {
+      cleanup()
+      reject(new Error(event.message || 'Worker AI lokal berhenti secara tidak terduga.'))
+    }
+    const handleMessageError = () => {
+      cleanup()
+      reject(new Error('Respons Worker AI lokal tidak dapat dibaca.'))
+    }
     const handle = (event: MessageEvent<WorkerReply>) => {
       const data = event.data
       if (data.id !== id) return
@@ -19,11 +32,13 @@ function waitForReply(worker: Worker, id: number, onProgress?: (message: string)
         onProgress?.(data.message || 'Memproses model lokal…')
         return
       }
-      worker.removeEventListener('message', handle)
+      cleanup()
       if (data.type === 'error') reject(new Error(data.message || 'Local AI gagal.'))
       else resolve(data)
     }
     worker.addEventListener('message', handle)
+    worker.addEventListener('error', handleError)
+    worker.addEventListener('messageerror', handleMessageError)
   })
 }
 
