@@ -19,6 +19,21 @@ function json(data, status, origin) {
   });
 }
 
+async function fetchGeminiWithRetry(url, options) {
+  const retryable = new Set([429, 500, 502, 503, 504]);
+  let response;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    response = await fetch(url, options);
+    if (response.ok || !retryable.has(response.status) || attempt === 2) return response;
+    const retryAfter = Number(response.headers.get("Retry-After"));
+    const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+      ? Math.min(retryAfter * 1000, 8000)
+      : 1200 * (attempt + 1);
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+  }
+  return response;
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -54,7 +69,7 @@ export default {
           "Balas JSON saja: { \"lines\": [ { \"start\": number, \"end\": number, \"text\": string } ] }.",
           "Durasi audio: " + durationSeconds + " detik. Bahasa subtitle: ikuti bahasa audio."
         ].join("\\n");
-        const transcriptionResponse = await fetch(
+        const transcriptionResponse = await fetchGeminiWithRetry(
           "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
           {
             method: "POST",
@@ -144,7 +159,7 @@ export default {
         }
       }
 
-      const response = await fetch(
+      const response = await fetchGeminiWithRetry(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
         {
           method: "POST",
