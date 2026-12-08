@@ -86,7 +86,8 @@ function extractGeneratedText(output: any): string {
 }
 
 function parseClips(text: string, duration: number) {
-  const start = text.indexOf('{')
+  const marker = text.lastIndexOf('\"clips\"')
+  const start = marker >= 0 ? text.lastIndexOf('{', marker) : text.indexOf('{')
   const end = text.lastIndexOf('}')
   if (start < 0 || end <= start) throw new Error('Model tidak menghasilkan JSON rekomendasi yang valid. Coba ulangi analisis.')
   const parsed = JSON.parse(text.slice(start, end + 1))
