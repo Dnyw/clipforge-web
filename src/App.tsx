@@ -429,7 +429,7 @@ export default function App() {
           } else {
             setMessage('Durasi video tidak terbaca. Coba buka file MP4 lain atau periksa codec video.')
           }
-        }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec yang tidak didukung Firefox.')} /></div>
+        }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec video yang tidak didukung Firefox.')} />{showCaptions && (() => { const line = subtitleLines.find(item => previewTime >= item.start && previewTime <= item.end); if (!line) return null; const words = line.text.split(/\s+/); const progress = Math.max(0, Math.min(0.999, (previewTime - line.start) / Math.max(0.05, line.end - line.start))); const active = Math.floor(progress * words.length); return <div className="caption-overlay" aria-live="off">{words.map((word, index) => <span key={index} className={index === active ? 'caption-word active' : 'caption-word'}>{word} </span>)}</div> })()}</div>
         <div className="trim-card">
           <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>Gemini</span></div>
           <p className="engine-ready">Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu.</p>
