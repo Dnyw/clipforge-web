@@ -1,6 +1,7 @@
 package com.clipforge.bridge
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import com.tensai.llamakt.ChatMessage
@@ -24,6 +25,7 @@ class LocalAiRuntime(context: Context) {
     private val lock = Any()
     private val modelDir = File(appContext.filesDir, "models").apply { mkdirs() }
     private val modelFile = File(modelDir, MODEL_FILENAME)
+    private val modelPreferences = appContext.getSharedPreferences("model_selection", Context.MODE_PRIVATE)
 
     @Volatile private var downloadState = if (modelFile.length() > MIN_MODEL_BYTES) "downloaded" else "not_downloaded"
     @Volatile private var downloadBytes = modelFile.length()
@@ -109,8 +111,9 @@ class LocalAiRuntime(context: Context) {
         synchronized(lock) {
             if (loadState == "loading") return status()
             if (engine != null && loadState == "ready") return status()
-            if (!modelFile.exists() || modelFile.length() < MIN_MODEL_BYTES) {
-                lastError = "Model belum selesai diunduh"
+            val selectedUri = modelPreferences.getString("selected_model_uri", null)?.let(Uri::parse)
+            if (selectedUri == null && (!modelFile.exists() || modelFile.length() < MIN_MODEL_BYTES)) {
+                lastError = "Pilih file GGUF atau unduh model terlebih dahulu"
                 loadState = "failed"
                 return status()
             }
@@ -119,22 +122,35 @@ class LocalAiRuntime(context: Context) {
             worker.execute {
                 var candidate: LlamaEngine? = null
                 try {
+                    // SAF grants durable read access to the user's original GGUF. llama.cpp
+                    // accepts a filesystem path, so stage a temporary copy in cacheDir.
+                    // The original file is never moved, renamed, or deleted.
+                    val loadFile = if (selectedUri != null) {
+                        val staged = File(appContext.cacheDir, "selected-model.gguf")
+                        staged.parentFile?.mkdirs()
+                        appContext.contentResolver.openInputStream(selectedUri)?.use { input ->
+                            staged.outputStream().buffered().use { output -> input.copyTo(output) }
+                        } ?: error("Tidak bisa membaca file model yang dipilih")
+                        check(staged.length() >= MIN_MODEL_BYTES) { "File terlalu kecil atau bukan model GGUF yang valid" }
+                        staged
+                    } else {
+                        modelFile
+                    }
                     candidate = LlamaEngine()
-                    // Start with CPU for reliable first-run compatibility. Vulkan offload
-                    // can be exposed as a selectable optimization after device validation.
                     candidate.load(
-                        path = modelFile.absolutePath,
+                        path = loadFile.absolutePath,
                         nGpuLayers = 0,
                         nCtx = 2048,
                         nThreads = 0
                     )
+                    // Replace the active engine only after the new model loaded successfully.
                     engine?.free()
                     engine = candidate
                     loadState = "ready"
                 } catch (error: Exception) {
                     candidate?.runCatching { free() }
                     lastError = error.message ?: "Gagal memuat model"
-                    loadState = "failed"
+                    loadState = if (engine != null) "ready" else "failed"
                 }
             }
             return status()
@@ -259,6 +275,9 @@ class LocalAiRuntime(context: Context) {
             .put("model", MODEL_DISPLAY_NAME)
             .put("modelFile", MODEL_FILENAME)
             .put("modelFileExists", modelFile.exists())
+            .put("selectedModel", modelPreferences.getString("selected_model_name", JSONObject.NULL.toString()))
+            .put("externalModelSelected", !modelPreferences.getString("selected_model_uri", null).isNullOrBlank())
+            .put("modelSource", if (!modelPreferences.getString("selected_model_uri", null).isNullOrBlank()) "external" else if (modelFile.exists()) "app_internal" else "none")
             .put("modelBytes", modelFile.length())
             .put("downloadState", downloadState)
             .put("downloadBytes", downloadBytes)
