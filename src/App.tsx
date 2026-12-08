@@ -443,7 +443,7 @@ export default function App() {
           </div>}
         </div>
 
-        <SubtitleEditor file={file} duration={duration}/>
+        {file && <SubtitleEditor file={file} duration={duration}/>}
 
         <div className="trim-card">
           <div className="trim-title"><Scissors size={17}/><b>Clip range</b><span>{timeLabel(end-start)} selected</span></div>
