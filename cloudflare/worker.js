@@ -52,59 +52,6 @@ export default {
 
     try {
       const body = await request.json();
-      if (body.mode === "transcribe") {
-        const audioData = body.data;
-        const startSeconds = Number(body.startSeconds);
-        const durationSeconds = Number(body.durationSeconds);
-        if (typeof audioData !== "string" || audioData.length > 8 * 1024 * 1024 ||
-            !Number.isFinite(startSeconds) || !Number.isFinite(durationSeconds) ||
-            startSeconds < 0 || durationSeconds <= 0 || durationSeconds > 60.5) {
-          return json({ error: "Data audio transkripsi tidak valid." }, 400, origin);
-        }
-        const transcriptionPrompt = [
-          "Transkripsikan audio ini menjadi subtitle dalam bahasa yang benar-benar terdengar. Jangan menerjemahkan kecuali dialog memang memakai bahasa tersebut.",
-          "Pisahkan kalimat menjadi potongan subtitle pendek yang nyaman dibaca, idealnya 2-8 kata per baris.",
-          "Berikan timestamp relatif terhadap awal audio, dalam detik desimal. Jangan membuat dialog yang tidak terdengar.",
-          "Jika ada bagian tidak jelas, jangan menebak. Abaikan suara non-verbal yang tidak membentuk kata.",
-          "Balas JSON saja: { \"lines\": [ { \"start\": number, \"end\": number, \"text\": string } ] }.",
-          "Durasi audio: " + durationSeconds + " detik. Bahasa subtitle: ikuti bahasa audio."
-        ].join("\\n");
-        const transcriptionResponse = await fetchGeminiWithRetry(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [
-                { text: transcriptionPrompt },
-                { inline_data: { mime_type: "audio/wav", data: audioData } }
-              ] }],
-              generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-            })
-          }
-        );
-        const transcriptionResult = await transcriptionResponse.json();
-        if (!transcriptionResponse.ok) {
-          return json({ error: transcriptionResult?.error?.message || "Gemini gagal mentranskripsikan audio." }, transcriptionResponse.status, origin);
-        }
-        const transcriptionText = transcriptionResult?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim();
-        if (!transcriptionText) return json({ error: "Gemini tidak mengembalikan transkripsi." }, 502, origin);
-        let transcription;
-        try { transcription = JSON.parse(transcriptionText); }
-        catch { return json({ error: "Format transkripsi Gemini tidak valid." }, 502, origin); }
-        const lines = (Array.isArray(transcription.lines) ? transcription.lines : [])
-          .filter(line => Number.isFinite(Number(line.start)) && Number.isFinite(Number(line.end)) &&
-            Number(line.start) >= 0 && Number(line.end) > Number(line.start) &&
-            Number(line.start) <= durationSeconds)
-          .map(line => ({
-            start: Math.max(0, Math.min(durationSeconds, Number(line.start))),
-            end: Math.max(0, Math.min(durationSeconds, Number(line.end))),
-            text: String(line.text || "").trim().slice(0, 500)
-          }))
-          .filter(line => line.text && line.end > line.start)
-          .slice(0, 120);
-        return json({ lines, model: "gemini-3.5-flash-lite" }, 200, origin);
-      }
       const duration = Number(body.duration);
       const segments = body.audioSegments;
       if (!Number.isFinite(duration) || duration <= 0 || !Array.isArray(segments) || !segments.length) {
