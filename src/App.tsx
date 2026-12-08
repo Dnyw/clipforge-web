@@ -13,6 +13,7 @@ import {
 import { Clapperboard, Upload, Scissors, Download, Sparkles, Captions, Smartphone, Film, Clock3, AlertCircle } from 'lucide-react'
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
+type SubtitleLine = { start: number; end: number; text: string }
 type ProcessLog = { id: number; time: string; text: string; level: 'info' | 'success' | 'error' }
 
 const AI_WORKER_URL = 'https://clipforge-ai.deniiw78.workers.dev/'
@@ -188,6 +189,9 @@ export default function App() {
   const [file, setFile] = useState<File | null>(null)
   const [videoUrl, setVideoUrl] = useState('')
   const [duration, setDuration] = useState(0)
+  const [subtitleLines, setSubtitleLines] = useState<SubtitleLine[]>([])
+  const [previewTime, setPreviewTime] = useState(0)
+  const [showCaptions, setShowCaptions] = useState(true)
   const [start, setStart] = useState(0)
   const [end, setEnd] = useState(30)
   const [loading, setLoading] = useState(false)
@@ -221,6 +225,7 @@ export default function App() {
     setExportUrl('')
     setExportName('')
     setAiClips([])
+    setSubtitleLines([])
     setAiMessage('')
     setDuration(0)
     setMessage('Video dipilih. Browser sedang membaca informasi durasi…')
@@ -416,7 +421,7 @@ export default function App() {
 
       {videoUrl && <div className="editor">
         <div className="section-heading"><div><span className="step">02</span><h2>Preview & trim</h2></div><span className="muted">{duration ? timeLabel(duration) : 'Membaca durasi…'}</span></div>
-        <div className="video-frame"><video ref={videoRef} src={videoUrl} controls playsInline preload="metadata" onLoadedMetadata={e => {
+        <div className="video-frame"><video ref={videoRef} src={videoUrl} controls playsInline preload="metadata" onTimeUpdate={e => setPreviewTime(e.currentTarget.currentTime)} onLoadedMetadata={e => {
           const d = e.currentTarget.duration
           if (Number.isFinite(d) && d > 0) {
             setDuration(d); setEnd(Math.min(30, d))
@@ -443,7 +448,7 @@ export default function App() {
           </div>}
         </div>
 
-        {file && <SubtitleEditor file={file} duration={duration}/>}
+        {file && <><div className="caption-settings"><b>Dynamic Caption Preview</b><label><input type="checkbox" checked={showCaptions} onChange={e => setShowCaptions(e.target.checked)}/> Tampilkan subtitle di preview</label><span>Putih tebal · highlight cyan · outline hitam</span></div><SubtitleEditor file={file} duration={duration} clipStart={start} clipEnd={end} onLinesChange={setSubtitleLines}/></>}
 
         <div className="trim-card">
           <div className="trim-title"><Scissors size={17}/><b>Clip range</b><span>{timeLabel(end-start)} selected</span></div>
