@@ -81,6 +81,7 @@ private class LocalApiServer(private val runtime: LocalAiRuntime) : NanoHTTPD("1
                             .put("version", "0.2.0")
                     )
                     "/models/status" -> json(Response.Status.OK, runtime.status().put("ok", true))
+                    "/infer/status" -> json(Response.Status.OK, runtime.inferenceStatus())
                     else -> json(Response.Status.NOT_FOUND, JSONObject().put("error", "not_found"))
                 }
                 Method.POST -> {
@@ -88,6 +89,11 @@ private class LocalApiServer(private val runtime: LocalAiRuntime) : NanoHTTPD("1
                     when (session.uri) {
                         "/models/download" -> json(Response.Status.ACCEPTED, runtime.startDownload().put("ok", true))
                         "/models/load" -> json(Response.Status.ACCEPTED, runtime.startLoad().put("ok", true))
+                        "/infer/start" -> {
+                            val result = runtime.startInference(body.optString("prompt", ""))
+                            json(if (result.optBoolean("ok")) Response.Status.ACCEPTED else Response.Status.CONFLICT, result)
+                        }
+                        "/infer/cancel" -> json(Response.Status.OK, runtime.cancelInference())
                         "/infer" -> {
                             val result = runtime.infer(body.optString("prompt", ""))
                             json(
