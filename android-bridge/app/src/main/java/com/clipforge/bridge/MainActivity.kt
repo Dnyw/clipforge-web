@@ -92,6 +92,7 @@ class MainActivity : Activity() {
         content.addView(modelStatus)
         content.addView(selectedModelStatus)
         content.addView(actionButton("Pilih Model GGUF dari Penyimpanan") { openModelPicker() })
+        content.addView(actionButton("Gunakan Model Cadangan Aplikasi") { clearExternalModelSelection() })
         content.addView(downloadStatus)
         content.addView(downloadProgress, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(12)
@@ -134,6 +135,17 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+
+
+    private fun clearExternalModelSelection() {
+        getSharedPreferences("model_selection", MODE_PRIVATE).edit()
+            .remove("selected_model_uri")
+            .remove("selected_model_name")
+            .apply()
+        selectedModelStatus.text = "Model pilihan: model cadangan aplikasi"
+        errorStatus.text = "Pilihan eksternal dihapus. File model cadangan tidak dihapus."
+        getStatus()
+    }
 
     private fun openModelPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
