@@ -577,7 +577,7 @@ export default function App() {
         }} onError={() => setMessage('Browser gagal membaca video ini. File bisa saja memakai codec video yang tidak didukung Firefox.')} /></div>
         <div className="trim-card">
           <div className="trim-title"><Sparkles size={17}/><b>AI Auto Clip</b><span>{activeEngine === "local" ? "Local AI" : "Gemini"}</span></div>
-          <p className="engine-ready">{activeEngine === "local" ? "Local AI dipilih. Integrasi analyzer lokal sedang disiapkan; Gemini tidak akan dipanggil sebagai fallback otomatis." : "Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu."}</p>
+          <p className="engine-ready">{activeEngine === "local" ? "Local AI aktif. Whisper mentranskripsi audio dan Qwen memilih momen; proses berjalan di browser tanpa fallback Gemini." : "Sampel audio dan frame visual diproses di perangkat, lalu dikirim ke Gemini untuk mencari momen lucu."}</p>
           <button className="primary" onClick={analyzeWithAI} disabled={aiLoading || !duration || loading}>
             <Sparkles size={17}/>{aiLoading ? 'Menganalisis…' : 'Cari momen terbaik dengan AI'}
           </button>
@@ -607,7 +607,7 @@ export default function App() {
           {loading && <div className="progress"><div style={{width: `${progress}%`}}/></div>}
           {exportUrl && <div className="result"><video src={exportUrl} controls playsInline/><a className="download" href={exportUrl} download={exportName}><Download size={17}/> Simpan MP4</a></div>}
           {message && <p className="notice"><AlertCircle size={15}/>{message}</p>}
-          <p className="engine-ready">{activeEngine === 'gemini' ? 'Audio dan frame dianalisis untuk speaker tracking. Crop 9:16 dirender langsung ke MP4.' : 'Local AI memakai crop tengah saat ini. Render 9:16 tetap dilakukan langsung di browser.'}</p>
+          <p className="engine-ready">{activeEngine === 'gemini' ? 'Audio dan frame dianalisis untuk speaker tracking. Crop 9:16 dirender langsung ke MP4.' : 'Local AI memakai crop tengah. Render 9:16 tetap dilakukan langsung di browser; face tracking lokal belum tersedia.'}</p>
         </div>
       </div>}
 
