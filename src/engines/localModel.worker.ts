@@ -142,11 +142,15 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       })
       const chunks = Array.isArray(result.chunks) ? result.chunks : []
       const transcript = chunks.length
-        ? chunks.map((chunk: any) => ({
-            start: (Number(chunk.timestamp?.[0]) || 0) + (request.offset || 0),
-            end: (Number(chunk.timestamp?.[1]) || Number(chunk.timestamp?.[0]) || 0) + (request.offset || 0),
-            text: String(chunk.text || '').trim(),
-          })).filter((chunk: any) => chunk.text)
+        ? chunks.map((chunk: any) => {
+            const localStart = typeof chunk.timestamp?.[0] === 'number' ? chunk.timestamp[0] : 0
+            const localEnd = typeof chunk.timestamp?.[1] === 'number' ? chunk.timestamp[1] : (request.duration || 0)
+            return {
+              start: localStart + (request.offset || 0),
+              end: localEnd + (request.offset || 0),
+              text: String(chunk.text || '').trim(),
+            }
+          }).filter((chunk: any) => chunk.text)
         : [{ start: request.offset || 0, end: (request.offset || 0) + (request.duration || 0), text: String(result.text || '').trim() }]
       send(id, 'transcript', { transcript })
       return
