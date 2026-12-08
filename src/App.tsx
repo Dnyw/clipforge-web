@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import SubtitleEditor from './SubtitleEditor'
 import {
   ALL_FORMATS,
   BlobSource,
@@ -441,6 +442,8 @@ export default function App() {
             </div>)}
           </div>}
         </div>
+
+        <SubtitleEditor file={file} duration={duration}/>
 
         <div className="trim-card">
           <div className="trim-title"><Scissors size={17}/><b>Clip range</b><span>{timeLabel(end-start)} selected</span></div>
