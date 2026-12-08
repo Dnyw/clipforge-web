@@ -4,7 +4,8 @@ const LLM_ID = 'onnx-community/Qwen2.5-0.5B-Instruct'
 const ASR_ID = 'onnx-community/whisper-tiny'
 let generator: any = null
 let transcriber: any = null
-let gpuDevice: 'webgpu' | 'wasm' = 'wasm'
+let llmDevice: 'webgpu' | 'wasm' = 'wasm'
+let asrDevice: 'webgpu' | 'wasm' = 'wasm'
 
 type Request = {
   id: number
@@ -28,14 +29,14 @@ async function loadLLM(id: number) {
       device: 'webgpu',
       progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
     })
-    gpuDevice = 'webgpu'
+    llmDevice = 'webgpu'
   } catch {
     send(id, 'status', { message: 'WebGPU tidak kompatibel. Beralih ke WASM/CPU…' })
     generator = await pipeline('text-generation', LLM_ID, {
       dtype: 'q4',
       progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
     })
-    gpuDevice = 'wasm'
+    llmDevice = 'wasm'
   }
 }
 
@@ -48,12 +49,14 @@ async function loadASR(id: number) {
       device: 'webgpu',
       progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
     })
+    asrDevice = 'webgpu'
   } catch {
     send(id, 'status', { message: 'Whisper memakai WASM/CPU…' })
     transcriber = await pipeline('automatic-speech-recognition', ASR_ID, {
       dtype: 'q4',
       progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
     })
+    asrDevice = 'wasm'
   }
 }
 
@@ -117,7 +120,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
     }
 
     if (request.type === 'load-llm' || request.type === 'load-asr') {
-      send(id, 'done', { message: 'Model berhasil dimuat dan masuk cache browser.', device: gpuDevice })
+      send(id, 'done', { message: 'Model berhasil dimuat dan masuk cache browser.', device: request.type === 'load-asr' ? asrDevice : llmDevice })
       return
     }
 
@@ -125,7 +128,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       const output = await generator('Balas singkat dalam bahasa Indonesia: Model AI lokal ClipForge aktif.', {
         max_new_tokens: 48, temperature: 0.2,
       })
-      send(id, 'test-result', { answer: extractGeneratedText(output), device: gpuDevice })
+      send(id, 'test-result', { answer: extractGeneratedText(output), device: llmDevice })
       return
     }
 
@@ -178,7 +181,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
         do_sample: false,
       })
       const text = extractGeneratedText(output)
-      send(id, 'recommendations', { clips: parseClips(text, Number(request.duration) || 0), raw: text, device: gpuDevice })
+      send(id, 'recommendations', { clips: parseClips(text, Number(request.duration) || 0), raw: text, device: llmDevice })
     }
   } catch (error) {
     send(id, 'error', { message: error instanceof Error ? error.message : String(error) })
