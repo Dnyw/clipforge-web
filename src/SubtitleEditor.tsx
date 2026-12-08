@@ -24,7 +24,7 @@ function srtTime(seconds: number) {
   return [hours, minutes, secs].map(v => String(v).padStart(2, '0')).join(':') + ',' + String(millis).padStart(3, '0')
 }
 
-export default function SubtitleEditor({ file, duration }: { file: File; duration: number }) {
+export default function SubtitleEditor({ file, duration, clipStart, clipEnd, onLinesChange }: { file: File; duration: number; clipStart: number; clipEnd: number; onLinesChange: (lines: SubtitleLine[]) => void }) {
   const [lines, setLines] = useState<SubtitleLine[]>([])
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
@@ -36,12 +36,16 @@ export default function SubtitleEditor({ file, duration }: { file: File; duratio
     setError('')
     setLines([])
     const collected: SubtitleLine[] = []
+    const rangeStart = Math.max(0, Math.min(clipStart, duration))
+    const rangeEnd = Math.max(rangeStart, Math.min(clipEnd, duration))
+    const selectedDuration = rangeEnd - rangeStart
+    if (selectedDuration < 0.5) { setError('Pilih rentang klip terlebih dahulu.'); setBusy(false); return }
     const chunkSeconds = 60
-    const count = Math.ceil(duration / chunkSeconds)
+    const count = Math.ceil(selectedDuration / chunkSeconds)
     try {
       for (let index = 0; index < count; index++) {
-        const startSeconds = index * chunkSeconds
-        const endSeconds = Math.min(duration, startSeconds + chunkSeconds)
+        const startSeconds = rangeStart + index * chunkSeconds
+        const endSeconds = Math.min(rangeEnd, startSeconds + chunkSeconds)
         setProgress('Menyiapkan audio ' + (index + 1) + '/' + count + '…')
         const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
         const target = new BufferTarget()
@@ -77,6 +81,7 @@ export default function SubtitleEditor({ file, duration }: { file: File; duratio
           if (text && end > start) collected.push({ start, end, text })
         }
         setLines([...collected])
+        onLinesChange([...collected])
       }
       setProgress('Selesai. ' + collected.length + ' baris subtitle ditemukan.')
     } catch (err) {
@@ -88,12 +93,12 @@ export default function SubtitleEditor({ file, duration }: { file: File; duratio
   }
 
   function updateLine(index: number, text: string) {
-    setLines(previous => previous.map((line, i) => i === index ? { ...line, text } : line))
+    setLines(previous => { const next = previous.map((line, i) => i === index ? { ...line, text } : line); onLinesChange(next); return next })
   }
 
   function downloadSrt() {
     const content = lines.map((line, index) =>
-      (index + 1) + '\n' + srtTime(line.start) + ' --> ' + srtTime(line.end) + '\n' + line.text
+      (index + 1) + '\n' + srtTime(Math.max(0, line.start - clipStart)) + ' --> ' + srtTime(Math.max(0, line.end - clipStart)) + '\n' + line.text
     ).join('\n\n') + '\n'
     const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
     const anchor = document.createElement('a')
@@ -105,7 +110,7 @@ export default function SubtitleEditor({ file, duration }: { file: File; duratio
 
   return <section className="trim-card">
     <div className="trim-title"><Captions size={17}/><b>Auto Subtitle</b><span>Gemini Online</span></div>
-    <p className="engine-ready">Audio diekstrak di perangkat dalam potongan 60 detik. Gemini mengubahnya menjadi subtitle bertimestamp.</p>
+    <p className="engine-ready">Transkripsi hanya untuk rentang klip terpilih ({srtTime(clipStart)}–{srtTime(clipEnd)}). Hasil disinkronkan ke preview dan SRT memakai waktu mulai dari 00:00.</p>
     <button className="primary" onClick={transcribe} disabled={busy || !duration}>
       {busy ? <LoaderCircle size={17} className="spin"/> : <Captions size={17}/>}
       {busy ? 'Membuat subtitle…' : 'Buat subtitle otomatis'}
@@ -113,7 +118,7 @@ export default function SubtitleEditor({ file, duration }: { file: File; duratio
     {progress && <p className="notice">{progress}</p>}
     {error && <p className="notice" role="alert">{error}</p>}
     {lines.length > 0 && <>
-      <div className="subtitle-toolbar"><b>{lines.length} baris subtitle</b><button className="download" onClick={downloadSrt}><Download size={16}/> Ekspor SRT</button></div>
+      <div className="subtitle-toolbar"><b>{lines.length} baris subtitle</b><button className="download" onClick={downloadSrt}><Download size={16}/> Ekspor SRT klip</button></div>
       <div className="subtitle-list">
         {lines.map((line, index) => <label className="subtitle-line" key={index}>
           <span>{srtTime(line.start)} – {srtTime(line.end)}</span>
