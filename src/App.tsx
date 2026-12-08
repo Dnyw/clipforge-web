@@ -349,6 +349,15 @@ export default function App() {
         output,
         tracks: 'primary',
         trim: { start, end },
+        // Bake a centered 9:16 crop into the exported MP4.
+        // A transformation requires video re-encoding; audio can still be copied when possible.
+        video: {
+          width: 720,
+          height: 1280,
+          fit: 'cover',
+          forceTranscode: true,
+          hardwareAcceleration: 'prefer-hardware',
+        },
         copy: { mode: 'preferred' },
       })
 
