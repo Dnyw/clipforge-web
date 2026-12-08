@@ -7,9 +7,12 @@ let transcriber: any = null
 let llmDevice: 'webgpu' | 'wasm' = 'wasm'
 let asrDevice: 'webgpu' | 'wasm' = 'wasm'
 
+type ModelVariant = 'lite' | 'full'
+
 type Request = {
   id: number
   type: 'load-llm' | 'load-asr' | 'test-llm' | 'transcribe' | 'recommend'
+  variant?: ModelVariant
   audio?: ArrayBuffer
   offset?: number
   duration?: number
@@ -20,9 +23,27 @@ function send(id: number, type: string, payload: Record<string, unknown> = {}) {
   self.postMessage({ id, type, ...payload })
 }
 
-async function loadLLM(id: number) {
+async function loadLLM(id: number, variant: ModelVariant = 'lite') {
   if (generator) return
-  send(id, 'status', { message: 'Memuat Qwen 2.5 0.5B…' })
+  if (variant === 'lite') {
+    send(id, 'status', { message: 'Mengunduh & memuat Qwen Lite Q4F16 (±483 MB) melalui WebGPU…' })
+    if (typeof navigator === 'undefined' || !('gpu' in navigator)) {
+      throw new Error('Qwen Lite membutuhkan WebGPU. Browser ini tidak mendeteksi WebGPU; pilih Qwen Original Q4 sebagai alternatif.')
+    }
+    try {
+      generator = await pipeline('text-generation', LLM_ID, {
+        dtype: 'q4f16',
+        device: 'webgpu',
+        progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
+      })
+      llmDevice = 'webgpu'
+    } catch (error) {
+      generator = null
+      throw new Error('Qwen Lite gagal dimuat melalui WebGPU. Tidak dilakukan fallback otomatis agar browser tidak mengunduh model besar dan kehabisan memori. Detail: ' + (error instanceof Error ? error.message : String(error)))
+    }
+    return
+  }
+  send(id, 'status', { message: 'Mengunduh & memuat Qwen Original Q4 (±786 MB)…' })
   try {
     generator = await pipeline('text-generation', LLM_ID, {
       dtype: 'q4',
@@ -31,7 +52,7 @@ async function loadLLM(id: number) {
     })
     llmDevice = 'webgpu'
   } catch {
-    send(id, 'status', { message: 'WebGPU tidak kompatibel. Beralih ke WASM/CPU…' })
+    send(id, 'status', { message: 'Qwen Original beralih ke WASM/CPU…' })
     generator = await pipeline('text-generation', LLM_ID, {
       dtype: 'q4',
       progress_callback: (progress: unknown) => send(id, 'progress', { progress }),
@@ -113,14 +134,14 @@ self.onmessage = async (event: MessageEvent<Request>) => {
   const id = request.id
   try {
     if (request.type === 'load-llm' || request.type === 'test-llm' || request.type === 'recommend') {
-      await loadLLM(id)
+      await loadLLM(id, request.variant || 'lite')
     }
     if (request.type === 'load-asr' || request.type === 'transcribe') {
       await loadASR(id)
     }
 
     if (request.type === 'load-llm' || request.type === 'load-asr') {
-      send(id, 'done', { message: 'Model berhasil dimuat dan masuk cache browser.', device: request.type === 'load-asr' ? asrDevice : llmDevice })
+      send(id, 'done', { message: request.type === 'load-asr' ? 'Whisper berhasil dimuat dan masuk cache browser.' : 'Qwen berhasil dimuat dan masuk cache browser.', device: request.type === 'load-asr' ? asrDevice : llmDevice })
       return
     }
 

@@ -7,12 +7,17 @@ type Reply = { id: number; type: string; status?: string; message?: string; prog
 
 const LLM_ID = 'onnx-community/Qwen2.5-0.5B-Instruct'
 const ASR_ID = 'onnx-community/whisper-tiny'
-const LLM_KEY = 'clipforge-model-qwen25-05b-ready'
+const LITE_KEY = 'clipforge-model-qwen25-05b-q4f16-ready'
+const FULL_KEY = 'clipforge-model-qwen25-05b-ready'
+const MODEL_CHOICE_KEY = 'clipforge-local-llm-variant'
 const ASR_KEY = 'clipforge-model-whisper-tiny-ready'
 
 export default function EngineManager({ activeEngine, onEngineChange, onClose }: Props) {
   const workerRef = useRef<Worker | null>(null)
-  const [llmReady, setLlmReady] = useState(() => localStorage.getItem(LLM_KEY) === 'ready')
+  const [selectedModel, setSelectedModel] = useState<'lite' | 'full'>(() => localStorage.getItem(MODEL_CHOICE_KEY) === 'full' ? 'full' : 'lite')
+  const [liteReady, setLiteReady] = useState(() => localStorage.getItem(LITE_KEY) === 'ready')
+  const [fullReady, setFullReady] = useState(() => localStorage.getItem(FULL_KEY) === 'ready')
+  const llmReady = selectedModel === 'lite' ? liteReady : fullReady
   const [asrReady, setAsrReady] = useState(() => localStorage.getItem(ASR_KEY) === 'ready')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
@@ -46,8 +51,13 @@ export default function EngineManager({ activeEngine, onEngineChange, onClose }:
         setStatus(data.message || 'Memuat model…')
       } else if (data.type === 'done') {
         if (type === 'load-llm') {
-          setLlmReady(true)
-          localStorage.setItem(LLM_KEY, 'ready')
+          if (selectedModel === 'lite') {
+            setLiteReady(true)
+            localStorage.setItem(LITE_KEY, 'ready')
+          } else {
+            setFullReady(true)
+            localStorage.setItem(FULL_KEY, 'ready')
+          }
         }
         if (type === 'load-asr') {
           setAsrReady(true)
@@ -71,7 +81,7 @@ export default function EngineManager({ activeEngine, onEngineChange, onClose }:
       setDetail(event.message || 'Browser tidak dapat menjalankan worker model.')
       setBusy(false)
     }
-    worker.postMessage({ id: 1, type })
+    worker.postMessage({ id: 1, type, variant: selectedModel })
   }
 
   return <div style={overlay} role="dialog" aria-modal="true" aria-label="AI Engine Manager">
@@ -92,12 +102,21 @@ export default function EngineManager({ activeEngine, onEngineChange, onClose }:
       </div>
 
       <div style={{...sectionLabel,marginTop:24}}>MODEL YANG DAPAT DIUNDUH</div>
-      <article style={modelCard}>
-        <div style={modelTop}><Cpu size={22}/><div style={{flex:1}}><b>Qwen 2.5 · 0.5B Instruct</b><small style={small}>LLM · memilih momen menarik dari transkrip</small></div>{llmReady && <CheckCircle2 color="#a8ef68"/>}</div>
-        <p style={modelMeta}>Repo: {LLM_ID}</p>
-        <p style={modelMeta}>Q4 ONNX: sekitar 786 MB untuk file bobot utama; tokenizer dan cache menambah sedikit ruang. <a href="https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/blob/main/onnx/model_q4.onnx" target="_blank" rel="noreferrer" style={link}>Detail file</a></p>
-        <div style={row}><span style={modelMeta}>Status: {llmReady ? 'pernah berhasil dimuat' : 'belum dimuat'}</span><button className="secondary-engine" disabled={busy} onClick={() => run('load-llm')}><Download size={14}/>{llmReady ? 'Muat ulang' : 'Unduh model'}</button></div>
-      </article>
+      <div style={{display:'grid',gap:10}}>
+        <article style={{...modelCard,border:selectedModel === 'lite'?'1px solid #a8ef68':'1px solid #ffffff20'}}>
+          <div style={modelTop}><Cpu size={22}/><div style={{flex:1}}><b>Qwen Lite · 0.5B · Q4F16</b><small style={small}>Pilihan default · file bobot sekitar 483 MB · WebGPU</small></div>{liteReady && <CheckCircle2 color="#a8ef68"/>}</div>
+          <p style={modelMeta}>Repo: {LLM_ID}</p>
+          <p style={modelMeta}>Varian lebih ringan dari Qwen yang sama. <a href="https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/blob/main/onnx/model_q4f16.onnx" target="_blank" rel="noreferrer" style={link}>Detail file</a></p>
+          <div style={row}><span style={modelMeta}>Status: {liteReady ? 'pernah berhasil dimuat' : 'belum dimuat'}</span><button className="secondary-engine" disabled={busy} onClick={() => { setSelectedModel('lite'); localStorage.setItem(MODEL_CHOICE_KEY,'lite') }}>{selectedModel === 'lite' ? 'Dipilih' : 'Pilih Lite'}</button></div>
+        </article>
+        <article style={{...modelCard,border:selectedModel === 'full'?'1px solid #a8ef68':'1px solid #ffffff20'}}>
+          <div style={modelTop}><Cpu size={22}/><div style={{flex:1}}><b>Qwen Original · 0.5B · Q4</b><small style={small}>Model lama · file bobot sekitar 786 MB · WebGPU/WASM</small></div>{fullReady && <CheckCircle2 color="#a8ef68"/>}</div>
+          <p style={modelMeta}>Repo: {LLM_ID}</p>
+          <p style={modelMeta}>Tetap tersedia sebagai opsi cadangan. <a href="https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/blob/main/onnx/model_q4.onnx" target="_blank" rel="noreferrer" style={link}>Detail file</a></p>
+          <div style={row}><span style={modelMeta}>Status: {fullReady ? 'pernah berhasil dimuat' : 'belum dimuat'}</span><button className="secondary-engine" disabled={busy} onClick={() => { setSelectedModel('full'); localStorage.setItem(MODEL_CHOICE_KEY,'full') }}>{selectedModel === 'full' ? 'Dipilih' : 'Pilih Original'}</button></div>
+        </article>
+      </div>
+      <div style={row}><span style={modelMeta}>Model aktif: {selectedModel === 'lite' ? 'Qwen Lite Q4F16' : 'Qwen Original Q4'}</span><button className="secondary-engine" disabled={busy} onClick={() => run('load-llm')}><Download size={14}/>{llmReady ? 'Muat ulang' : 'Unduh & muat'}</button></div>
 
       <article style={modelCard}>
         <div style={modelTop}><Mic size={22}/><div style={{flex:1}}><b>Whisper Tiny · Multilingual</b><small style={small}>Speech recognition · transkripsi termasuk Bahasa Indonesia</small></div>{asrReady && <CheckCircle2 color="#a8ef68"/>}</div>
@@ -117,7 +136,7 @@ export default function EngineManager({ activeEngine, onEngineChange, onClose }:
       </div>
       {testResult && <div style={resultBox}><b>Hasil uji lokal</b><p>{testResult}</p></div>}
 
-      <div style={notice}><AlertCircle size={17}/><span>Unduhan pertama memerlukan internet. Model diproses di browser melalui WebGPU jika kompatibel, dengan fallback WASM/CPU. Cache dapat dihapus oleh browser; status di atas hanya mencatat keberhasilan pemuatan sebelumnya. Model tidak otomatis diunduh saat halaman dibuka.</span></div>
+      <div style={notice}><AlertCircle size={17}/><span>Unduhan pertama memerlukan internet. Qwen Lite memakai Q4F16 melalui WebGPU dan sengaja tidak fallback otomatis ke CPU agar browser tidak langsung mengunduh bobot besar kedua. Jika WebGPU tidak tersedia, pilih Qwen Original Q4. Cache dapat dihapus browser; status hanya mencatat keberhasilan pemuatan sebelumnya.</span></div>
       <footer style={footer}><span><HardDrive size={13}/> Penyimpanan cache browser</span><span>Whisper + Qwen harus dimuat untuk Local AI</span></footer>
     </section>
   </div>

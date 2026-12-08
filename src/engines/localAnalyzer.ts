@@ -65,6 +65,7 @@ export async function analyzeVideoLocally(
 ): Promise<SuggestedClip[]> {
   const worker = new Worker(new URL('./localModel.worker.ts', import.meta.url), { type: 'module' })
   const transcript: TranscriptChunk[] = []
+  const llmVariant = localStorage.getItem('clipforge-local-llm-variant') === 'full' ? 'full' : 'lite'
   try {
     const segmentSeconds = 90
     const count = Math.ceil(duration / segmentSeconds)
@@ -82,9 +83,9 @@ export async function analyzeVideoLocally(
     }
     if (!transcript.some(item => item.text.trim())) throw new Error('Whisper tidak menemukan percakapan yang bisa ditranskripsi.')
     const id = ++requestId
-    onProgress('Qwen sedang memilih momen terbaik dari transkrip…')
+    onProgress((llmVariant === 'lite' ? 'Qwen Lite Q4F16' : 'Qwen Original Q4') + ' sedang memilih momen terbaik dari transkrip…')
     const replyPromise = waitForReply(worker, id, onProgress)
-    worker.postMessage({ id, type: 'recommend', duration, transcript })
+    worker.postMessage({ id, type: 'recommend', duration, transcript, variant: llmVariant })
     const result = await replyPromise
     if (!Array.isArray(result.clips) || !result.clips.length) throw new Error('Qwen belum menghasilkan rekomendasi klip.')
     return result.clips
