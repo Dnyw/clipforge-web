@@ -40,6 +40,8 @@ class LocalAiRuntime(context: Context) {
                 return status()
             }
             downloadState = "downloading"
+            downloadBytes = 0L
+            downloadTotal = 0L
             lastError = null
             worker.execute {
                 val partial = File(modelDir, "$MODEL_FILENAME.part")
