@@ -1,0 +1,197 @@
+package com.clipforge.bridge
+
+import android.content.Context
+import com.tensai.llamakt.ChatMessage
+import com.tensai.llamakt.LlamaEngine
+import com.tensai.llamakt.SamplingParams
+import com.tensai.llamakt.TokenCallback
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+/**
+ * On-device Qwen runtime. Model weights live in app-private internal storage.
+ * Download/load run off the HTTP request thread; inference is serialized.
+ */
+class LocalAiRuntime(context: Context) {
+    private val appContext = context.applicationContext
+    private val worker = Executors.newSingleThreadExecutor()
+    private val lock = Any()
+    private val modelDir = File(appContext.filesDir, "models").apply { mkdirs() }
+    private val modelFile = File(modelDir, MODEL_FILENAME)
+
+    @Volatile private var downloadState = if (modelFile.length() > MIN_MODEL_BYTES) "downloaded" else "not_downloaded"
+    @Volatile private var downloadBytes = modelFile.length()
+    @Volatile private var downloadTotal = modelFile.length()
+    @Volatile private var loadState = "not_loaded"
+    @Volatile private var lastError: String? = null
+    @Volatile private var engine: LlamaEngine? = null
+
+    fun startDownload(): JSONObject {
+        synchronized(lock) {
+            if (downloadState == "downloading") return status()
+            if (modelFile.length() > MIN_MODEL_BYTES) {
+                downloadState = "downloaded"
+                downloadBytes = modelFile.length()
+                downloadTotal = modelFile.length()
+                return status()
+            }
+            downloadState = "downloading"
+            lastError = null
+            worker.execute {
+                val partial = File(modelDir, "$MODEL_FILENAME.part")
+                var connection: HttpURLConnection? = null
+                try {
+                    connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 20000
+                        readTimeout = 60000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "ClipForge-AI-Bridge/0.2")
+                    }
+                    connection.connect()
+                    if (connection.responseCode !in 200..299) {
+                        error("Model server returned HTTP ${connection.responseCode}")
+                    }
+                    downloadTotal = connection.contentLengthLong
+                    connection.inputStream.use { input ->
+                        FileOutputStream(partial).use { output ->
+                            val buffer = ByteArray(128 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                downloadBytes += count
+                            }
+                            output.fd.sync()
+                        }
+                    }
+                    if (partial.length() < MIN_MODEL_BYTES ||
+                        (downloadTotal > 0 && partial.length() != downloadTotal)
+                    ) {
+                        error("Unduhan model tidak lengkap")
+                    }
+                    if (modelFile.exists()) modelFile.delete()
+                    check(partial.renameTo(modelFile)) { "Gagal menyimpan model ke penyimpanan internal" }
+                    downloadBytes = modelFile.length()
+                    downloadTotal = modelFile.length()
+                    downloadState = "downloaded"
+                } catch (error: Exception) {
+                    partial.delete()
+                    lastError = error.message ?: "Download model gagal"
+                    downloadState = "failed"
+                } finally {
+                    connection?.disconnect()
+                }
+            }
+            return status()
+        }
+    }
+
+    fun startLoad(): JSONObject {
+        synchronized(lock) {
+            if (loadState == "loading") return status()
+            if (engine != null && loadState == "ready") return status()
+            if (!modelFile.exists() || modelFile.length() < MIN_MODEL_BYTES) {
+                lastError = "Model belum selesai diunduh"
+                loadState = "failed"
+                return status()
+            }
+            loadState = "loading"
+            lastError = null
+            worker.execute {
+                var candidate: LlamaEngine? = null
+                try {
+                    candidate = LlamaEngine()
+                    // Start with CPU for reliable first-run compatibility. Vulkan offload
+                    // can be exposed as a selectable optimization after device validation.
+                    candidate.load(
+                        path = modelFile.absolutePath,
+                        nGpuLayers = 0,
+                        nCtx = 2048,
+                        nThreads = 0
+                    )
+                    engine?.free()
+                    engine = candidate
+                    loadState = "ready"
+                } catch (error: Exception) {
+                    candidate?.runCatching { free() }
+                    lastError = error.message ?: "Gagal memuat model"
+                    loadState = "failed"
+                }
+            }
+            return status()
+        }
+    }
+
+    @Synchronized
+    fun infer(prompt: String): JSONObject {
+        val active = engine ?: return JSONObject()
+            .put("ok", false)
+            .put("error", "model_not_ready")
+        return try {
+            require(prompt.isNotBlank()) { "Prompt kosong" }
+            require(prompt.length <= 12000) { "Prompt terlalu panjang (maksimal 12.000 karakter)" }
+            val formatted = active.formatChat(
+                listOf(ChatMessage("user", prompt)),
+                enableThinking = false
+            )
+            val output = StringBuilder()
+            active.resetInterrupt()
+            active.completion(
+                formatted,
+                SamplingParams(
+                    nPredict = 256,
+                    temperature = 0.2f,
+                    topK = 40,
+                    topP = 0.9f
+                ),
+                TokenCallback { token -> output.append(token) }
+            )
+            JSONObject()
+                .put("ok", true)
+                .put("engine", "qwen2.5-0.5b-instruct-q4_k_m")
+                .put("text", output.toString().trim())
+        } catch (error: Exception) {
+            JSONObject()
+                .put("ok", false)
+                .put("error", error.message ?: "Inference gagal")
+        }
+    }
+
+    fun status(): JSONObject {
+        val ready = loadState == "ready" && engine != null
+        return JSONObject()
+            .put("runtime", "llama.cpp")
+            .put("model", MODEL_DISPLAY_NAME)
+            .put("modelFile", MODEL_FILENAME)
+            .put("modelFileExists", modelFile.exists())
+            .put("modelBytes", modelFile.length())
+            .put("downloadState", downloadState)
+            .put("downloadBytes", downloadBytes)
+            .put("downloadTotalBytes", downloadTotal)
+            .put("downloadProgress", if (downloadTotal > 0) downloadBytes.toDouble() / downloadTotal else 0.0)
+            .put("loadState", loadState)
+            .put("modelsReady", ready)
+            .put("lastError", lastError ?: JSONObject.NULL)
+    }
+
+    fun close() {
+        worker.shutdownNow()
+        synchronized(lock) {
+            engine?.runCatching { free() }
+            engine = null
+            loadState = "not_loaded"
+        }
+    }
+
+    companion object {
+        private const val MODEL_FILENAME = "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
+        private const val MODEL_DISPLAY_NAME = "Qwen 2.5 0.5B Instruct (Q4_K_M)"
+        private const val MODEL_URL =
+            "https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
+        private const val MIN_MODEL_BYTES = 100L * 1024L * 1024L
+    }
+}
