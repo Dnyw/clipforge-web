@@ -14,3 +14,11 @@ if ('serviceWorker' in navigator) {
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode><App /></React.StrictMode>,
 )
+
+if ('storage' in navigator && navigator.storage?.persist) {
+  navigator.storage.persist().then(granted => {
+    console.info(granted
+      ? 'ClipForge: persistent local storage granted.'
+      : 'ClipForge: browser may clear local cache when storage is under pressure.')
+  }).catch(error => console.warn('ClipForge persistent storage request failed:', error))
+}
