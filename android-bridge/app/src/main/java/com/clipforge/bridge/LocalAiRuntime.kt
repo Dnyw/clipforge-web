@@ -1,6 +1,8 @@
 package com.clipforge.bridge
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import com.tensai.llamakt.ChatMessage
 import com.tensai.llamakt.LlamaEngine
 import com.tensai.llamakt.SamplingParams
@@ -29,6 +31,13 @@ class LocalAiRuntime(context: Context) {
     @Volatile private var loadState = "not_loaded"
     @Volatile private var lastError: String? = null
     @Volatile private var engine: LlamaEngine? = null
+
+    @Volatile private var inferenceState = "idle"
+    @Volatile private var inferenceTokenCount = 0
+    @Volatile private var inferenceDurationMs = 0L
+    @Volatile private var inferencePromptChars = 0
+    @Volatile private var lastInferenceError: String? = null
+    @Volatile private var inferenceStartedAtMs = 0L
 
     fun startDownload(): JSONObject {
         synchronized(lock) {
@@ -130,41 +139,70 @@ class LocalAiRuntime(context: Context) {
 
     @Synchronized
     fun infer(prompt: String): JSONObject {
-        val active = engine ?: return JSONObject()
-            .put("ok", false)
-            .put("error", "model_not_ready")
+        val startedAt = SystemClock.elapsedRealtime()
+        inferenceState = "running"
+        inferenceStartedAtMs = System.currentTimeMillis()
+        inferenceTokenCount = 0
+        inferenceDurationMs = 0L
+        inferencePromptChars = prompt.length
+        lastInferenceError = null
+        Log.i(TAG, "Inference started; promptChars=${prompt.length}")
+
         return try {
             require(prompt.isNotBlank()) { "Prompt kosong" }
             require(prompt.length <= 12000) { "Prompt terlalu panjang (maksimal 12.000 karakter)" }
+            val active = engine ?: error("Model belum siap; jalankan Load model terlebih dahulu")
             val formatted = active.formatChat(
                 listOf(ChatMessage("user", prompt)),
                 enableThinking = false
             )
             val output = StringBuilder()
             active.resetInterrupt()
-            active.completion(
+            Log.i(TAG, "Calling llama.cpp completion; contextChars=${formatted.length}")
+            val sampledTokens = active.completion(
                 formatted,
                 SamplingParams(
-                    nPredict = 256,
+                    nPredict = 64,
                     temperature = 0.2f,
                     topK = 40,
                     topP = 0.9f
                 ),
-                TokenCallback { token -> output.append(token) }
+                TokenCallback { token ->
+                    output.append(token)
+                    inferenceTokenCount += 1
+                }
             )
+            val answer = output.toString().trim()
+            if (answer.isBlank()) error("Model menyelesaikan inferensi tanpa menghasilkan teks")
+            inferenceState = "completed"
+            inferenceTokenCount = maxOf(inferenceTokenCount, sampledTokens)
+            inferenceDurationMs = SystemClock.elapsedRealtime() - startedAt
+            Log.i(TAG, "Inference completed; tokens=$inferenceTokenCount durationMs=$inferenceDurationMs")
             JSONObject()
                 .put("ok", true)
                 .put("engine", "qwen2.5-0.5b-instruct-q4_k_m")
-                .put("text", output.toString().trim())
+                .put("text", answer)
+                .put("tokens", inferenceTokenCount)
+                .put("durationMs", inferenceDurationMs)
         } catch (error: Exception) {
+            inferenceState = "failed"
+            lastInferenceError = error.message ?: error.javaClass.simpleName
+            inferenceDurationMs = SystemClock.elapsedRealtime() - startedAt
+            Log.e(TAG, "Inference failed after ${inferenceDurationMs}ms", error)
             JSONObject()
                 .put("ok", false)
-                .put("error", error.message ?: "Inference gagal")
+                .put("error", lastInferenceError)
+                .put("durationMs", inferenceDurationMs)
         }
     }
 
     fun status(): JSONObject {
         val ready = loadState == "ready" && engine != null
+        val inferenceElapsedMs = if (inferenceState == "running" && inferenceStartedAtMs > 0L) {
+            (System.currentTimeMillis() - inferenceStartedAtMs).coerceAtLeast(0L)
+        } else {
+            inferenceDurationMs
+        }
         return JSONObject()
             .put("runtime", "llama.cpp")
             .put("model", MODEL_DISPLAY_NAME)
@@ -177,6 +215,11 @@ class LocalAiRuntime(context: Context) {
             .put("downloadProgress", if (downloadTotal > 0) downloadBytes.toDouble() / downloadTotal else 0.0)
             .put("loadState", loadState)
             .put("modelsReady", ready)
+            .put("inferenceState", inferenceState)
+            .put("inferenceTokenCount", inferenceTokenCount)
+            .put("inferenceDurationMs", inferenceElapsedMs)
+            .put("inferencePromptChars", inferencePromptChars)
+            .put("lastInferenceError", lastInferenceError ?: JSONObject.NULL)
             .put("lastError", lastError ?: JSONObject.NULL)
     }
 
@@ -190,6 +233,7 @@ class LocalAiRuntime(context: Context) {
     }
 
     companion object {
+        private const val TAG = "ClipForgeInference"
         private const val MODEL_FILENAME = "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
         private const val MODEL_DISPLAY_NAME = "Qwen 2.5 0.5B Instruct (Q4_K_M)"
         private const val MODEL_URL =
