@@ -239,7 +239,7 @@ export default function App() {
     setAiMessage('Mengekstrak sampel audio secara lokal…')
     try {
       const sampleDuration = Math.min(12, duration)
-      const sampleCount = Math.min(8, Math.max(2, Math.ceil(duration / 120)))
+      const sampleCount = Math.min(24, Math.max(2, Math.ceil(duration / 120)))
       const segments: { startSeconds: number; durationSeconds: number; data: string; frames: { offsetSeconds: number; data: string }[] }[] = []
       for (let index = 0; index < sampleCount; index++) {
         const sampleStart = duration <= sampleDuration ? 0 : (duration - sampleDuration) * index / (sampleCount - 1)
@@ -290,7 +290,7 @@ export default function App() {
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Permintaan AI gagal (' + response.status + ').')
       const clips = Array.isArray(result.clips) ? result.clips as SuggestedClip[] : []
-      if (!clips.length) throw new Error('Gemini belum menemukan rekomendasi. Coba ulangi analisis.')
+      if (!clips.length) throw new Error('Gemini mengembalikan 0 rekomendasi dari ' + segments.length + ' sampel. Sampel berhasil dikirim, tetapi belum ada momen yang terdeteksi. Coba video dengan audio lebih jelas atau jalankan analisis ulang.')
       addLog('Gemini selesai. ' + clips.length + ' rekomendasi klip ditemukan.', 'success')
       setAiClips(clips)
       setAiMessage('Selesai. Pilih rekomendasi untuk memuat rentang klip.')
