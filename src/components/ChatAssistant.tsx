@@ -32,9 +32,11 @@ export default function ChatAssistant({ onClose }: { onClose: () => void }) {
   const refreshStatus = useCallback(async () => {
     setChecking(true)
     try {
-      const response = await fetch(API + '/health', { cache: 'no-store' })
+      // /health only confirms the bridge process. Model readiness and the
+      // active Vulkan/CPU backend are reported by /infer/status.
+      const response = await fetch(API + '/infer/status', { cache: 'no-store' })
       const data = await response.json() as BridgeStatus
-      if (!response.ok || !data.ok) throw new Error('Bridge tidak merespons dengan benar.')
+      if (!response.ok || !data.loadState) throw new Error('Bridge tidak merespons dengan benar.')
       setStatus(data)
       if (data.computeBackend === 'cpu') setBackend('cpu')
       else setBackend('vulkan')
