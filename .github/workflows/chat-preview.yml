@@ -48,13 +48,13 @@ jobs:
       - name: Build existing main site
         working-directory: main-src
         run: |
-          npm ci
+          npm install
           npm run build
 
       - name: Build Chat Lokal preview
         working-directory: preview-src
         run: |
-          npm ci
+          npm install
           npm run build -- --base=/clipforge-web/preview/
 
       - name: Combine main site and preview
