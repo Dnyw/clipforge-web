@@ -309,4 +309,8 @@ class MainActivity : Activity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
         }
     }
+
+    companion object {
+        private const val PICK_MODEL_REQUEST = 1001
+    }
 }
