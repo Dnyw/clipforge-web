@@ -8,6 +8,7 @@ import com.tensai.llamakt.ChatMessage
 import com.tensai.llamakt.LlamaEngine
 import com.tensai.llamakt.SamplingParams
 import com.tensai.llamakt.TokenCallback
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -43,6 +44,7 @@ class LocalAiRuntime(context: Context) {
     @Volatile private var inferenceStartedAtMs = 0L
     @Volatile private var inferenceRequestId: String? = null
     @Volatile private var inferenceResult: JSONObject? = null
+    @Volatile private var lastPerfReport: JSONObject? = null
     private val inferenceExecutor = Executors.newSingleThreadExecutor()
     private val inferenceJobLock = Any()
 
@@ -139,12 +141,18 @@ class LocalAiRuntime(context: Context) {
                         modelFile
                     }
                     candidate = LlamaEngine()
+                    // llama.kt's nThreads=0 policy pins decode to detected big cores on
+                    // big.LITTLE devices rather than spreading decode across slow efficiency cores.
+                    // Keep CPU-only for this baseline; GPU offload is device/backend dependent.
+                    val bigCores = LlamaEngine.detectBigCoreCount()
+                    Log.i(TAG, "Loading model; detectedBigCores=${bigCores}; system=${LlamaEngine.systemInfo()}")
                     candidate.load(
                         path = loadFile.absolutePath,
                         nGpuLayers = 0,
                         nCtx = 2048,
                         nThreads = 0
                     )
+                    Log.i(TAG, "Model loaded; activeBackend=${candidate.activeBackend()}; backends=${candidate.availableBackends()}")
                     // Replace the active engine only after the new model loaded successfully.
                     engine?.free()
                     engine = candidate
@@ -195,18 +203,32 @@ class LocalAiRuntime(context: Context) {
                     inferenceTokenCount += 1
                 }
             )
+            // llama.kt returns a negative value when native llama_decode fails. Do not
+            // silently report streamed partial text as a successful completion.
+            check(sampledTokens >= 0) { "Native llama.cpp decode failed (code $sampledTokens)" }
             val answer = output.toString().trim()
             if (answer.isBlank()) error("Model menyelesaikan inferensi tanpa menghasilkan teks")
             inferenceState = "completed"
-            inferenceTokenCount = maxOf(inferenceTokenCount, sampledTokens)
+            inferenceTokenCount = sampledTokens
             inferenceDurationMs = SystemClock.elapsedRealtime() - startedAt
-            Log.i(TAG, "Inference completed; tokens=$inferenceTokenCount durationMs=$inferenceDurationMs")
+            val perf = active.lastPerf()
+            lastPerfReport = perf?.let {
+                JSONObject()
+                    .put("promptTokens", it.promptTokens)
+                    .put("promptMs", it.promptMs)
+                    .put("promptTokensPerSecond", it.promptTokPerSec ?: JSONObject.NULL)
+                    .put("generationTokens", it.evalTokens)
+                    .put("generationMs", it.evalMs)
+                    .put("generationTokensPerSecond", it.evalTokPerSec ?: JSONObject.NULL)
+            }
+            Log.i(TAG, "Inference completed; sampledTokens=$sampledTokens durationMs=$inferenceDurationMs perf=$lastPerfReport")
             JSONObject()
                 .put("ok", true)
                 .put("engine", "qwen2.5-0.5b-instruct-q4_k_m")
                 .put("text", answer)
-                .put("tokens", inferenceTokenCount)
+                .put("tokens", sampledTokens)
                 .put("durationMs", inferenceDurationMs)
+                .put("perf", lastPerfReport ?: JSONObject.NULL)
         } catch (error: Exception) {
             inferenceState = "failed"
             lastInferenceError = error.message ?: error.javaClass.simpleName
@@ -292,6 +314,11 @@ class LocalAiRuntime(context: Context) {
             .put("inferenceTokenCount", inferenceTokenCount)
             .put("inferenceDurationMs", inferenceElapsedMs)
             .put("inferencePromptChars", inferencePromptChars)
+            .put("detectedBigCores", runCatching { LlamaEngine.detectBigCoreCount() }.getOrDefault(0))
+            .put("cpuSystemInfo", runCatching { LlamaEngine.systemInfo() }.getOrDefault(""))
+            .put("activeBackend", if (ready) runCatching { engine?.activeBackend() ?: "unknown" }.getOrDefault("unknown") else JSONObject.NULL)
+            .put("availableBackends", JSONArray(runCatching { engine?.availableBackends()?.map { it.description + ":" + it.deviceDescription } ?: emptyList() }.getOrDefault(emptyList())))
+            .put("lastPerf", lastPerfReport ?: JSONObject.NULL)
             .put("lastInferenceError", lastInferenceError ?: JSONObject.NULL)
             .put("lastError", lastError ?: JSONObject.NULL)
     }
