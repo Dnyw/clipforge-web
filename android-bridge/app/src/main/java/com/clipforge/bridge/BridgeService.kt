@@ -10,6 +10,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
+import com.tensai.llamakt.ChatMessage
 
 class BridgeService : Service() {
     private var server: LocalApiServer? = null
@@ -91,7 +92,17 @@ private class LocalApiServer(private val runtime: LocalAiRuntime) : NanoHTTPD("1
                         "/models/load" -> json(Response.Status.ACCEPTED, runtime.startLoad().put("ok", true))
                         "/models/backend" -> json(Response.Status.OK, runtime.setBackend(body.optString("mode", "vulkan")))
                         "/infer/start" -> {
-                            val result = runtime.startInference(body.optString("prompt", ""))
+                            val messagesJson = body.optJSONArray("messages")
+                            val result = if (messagesJson != null) {
+                                val messages = (0 until messagesJson.length()).map { index ->
+                                    val item = messagesJson.getJSONObject(index)
+                                    ChatMessage(item.optString("role", "user"), item.optString("content", ""))
+                                }
+                                runtime.startInference(messages)
+                            } else {
+                                // Backward-compatible single-prompt API for existing clients.
+                                runtime.startInference(body.optString("prompt", ""))
+                            }
                             json(if (result.optBoolean("ok")) Response.Status.ACCEPTED else Response.Status.CONFLICT, result)
                         }
                         "/infer/cancel" -> json(Response.Status.OK, runtime.cancelInference())
