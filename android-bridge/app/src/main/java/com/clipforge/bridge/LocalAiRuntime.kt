@@ -35,6 +35,8 @@ class LocalAiRuntime(context: Context) {
     @Volatile private var lastError: String? = null
     @Volatile private var engine: LlamaEngine? = null
     @Volatile private var loadedModelUri: String? = null
+    @Volatile private var loadedBackendMode: String? = null
+    private val backendPreferences = appContext.getSharedPreferences("runtime_preferences", Context.MODE_PRIVATE)
 
     @Volatile private var inferenceState = "idle"
     @Volatile private var inferenceTokenCount = 0
@@ -114,8 +116,9 @@ class LocalAiRuntime(context: Context) {
         synchronized(lock) {
             if (loadState == "loading") return status()
             val selectedUriString = modelPreferences.getString("selected_model_uri", null)
-            if (engine != null && loadState == "ready" && loadedModelUri == selectedUriString) return status()
+            if (engine != null && loadState == "ready" && loadedModelUri == selectedUriString && loadedBackendMode == backendMode) return status()
             val selectedUri = selectedUriString?.let(Uri::parse)
+            val backendMode = backendPreferences.getString("compute_backend", "vulkan") ?: "vulkan"
             if (selectedUri == null && (!modelFile.exists() || modelFile.length() < MIN_MODEL_BYTES)) {
                 lastError = "Pilih file GGUF atau unduh model terlebih dahulu"
                 loadState = "failed"
@@ -141,22 +144,30 @@ class LocalAiRuntime(context: Context) {
                         modelFile
                     }
                     candidate = LlamaEngine()
-                    // llama.kt's nThreads=0 policy pins decode to detected big cores on
-                    // big.LITTLE devices rather than spreading decode across slow efficiency cores.
-                    // Keep CPU-only for this baseline; GPU offload is device/backend dependent.
+                    // S23 FE/Xclipse 920: try Vulkan offload first; CPU remains selectable.
+                    // Vulkan is not guaranteed to be faster on every mobile GPU.
                     val bigCores = LlamaEngine.detectBigCoreCount()
-                    Log.i(TAG, "Loading model; detectedBigCores=${bigCores}; system=${LlamaEngine.systemInfo()}")
-                    candidate.load(
-                        path = loadFile.absolutePath,
-                        nGpuLayers = 0,
-                        nCtx = 2048,
-                        nThreads = 0
-                    )
+                    Log.i(TAG, "Loading model; backendMode=$backendMode bigCores=$bigCores; system=${LlamaEngine.systemInfo()}")
+                    try {
+                        candidate.load(
+                            path = loadFile.absolutePath,
+                            nGpuLayers = if (backendMode == "vulkan") 99 else 0,
+                            nCtx = if (backendMode == "vulkan") 1536 else 2048,
+                            nThreads = 0
+                        )
+                    } catch (gpuError: Exception) {
+                        if (backendMode != "vulkan") throw gpuError
+                        Log.w(TAG, "Vulkan load failed; retrying on CPU", gpuError)
+                        candidate.runCatching { free() }
+                        candidate = LlamaEngine()
+                        candidate.load(path = loadFile.absolutePath, nGpuLayers = 0, nCtx = 2048, nThreads = 0)
+                        backendPreferences.edit().putString("compute_backend", "cpu").apply()
+                    }
                     Log.i(TAG, "Model loaded; activeBackend=${candidate.activeBackend()}; backends=${candidate.availableBackends()}")
-                    // Replace the active engine only after the new model loaded successfully.
                     engine?.free()
                     engine = candidate
                     loadedModelUri = selectedUriString
+                    loadedBackendMode = backendPreferences.getString("compute_backend", "vulkan")
                     loadState = "ready"
                 } catch (error: Exception) {
                     candidate?.runCatching { free() }
@@ -288,8 +299,22 @@ class LocalAiRuntime(context: Context) {
             .put("message", if (canCancel) "Permintaan berhenti dikirim" else "Tidak ada inferensi aktif")
     }
 
-    fun status(): JSONObject {
-        val ready = loadState == "ready" && engine != null
+    fun setBackend(mode: String): JSONObject {
+        require(mode == "cpu" || mode == "vulkan") { "Backend harus cpu atau vulkan" }
+        synchronized(lock) {
+            backendPreferences.edit().putString("compute_backend", mode).apply()
+            if (loadedBackendMode != mode && engine != null) {
+                engine?.runCatching { free() }
+                engine = null
+                loadedModelUri = null
+                loadedBackendMode = null
+                loadState = "not_loaded"
+            }
+        }
+        return JSONObject().put("ok", true).put("computeBackend", mode).put("loadState", loadState)
+    }
+
+    fun status(): JSONObject {        val ready = loadState == "ready" && engine != null
         val inferenceElapsedMs = if (inferenceState == "running" && inferenceStartedAtMs > 0L) {
             (System.currentTimeMillis() - inferenceStartedAtMs).coerceAtLeast(0L)
         } else {
@@ -309,6 +334,8 @@ class LocalAiRuntime(context: Context) {
             .put("downloadTotalBytes", downloadTotal)
             .put("downloadProgress", if (downloadTotal > 0) downloadBytes.toDouble() / downloadTotal else 0.0)
             .put("loadState", loadState)
+            .put("computeBackend", backendPreferences.getString("compute_backend", "vulkan"))
+            .put("loadedBackendMode", loadedBackendMode ?: JSONObject.NULL)
             .put("modelsReady", ready)
             .put("inferenceState", inferenceState)
             .put("inferenceTokenCount", inferenceTokenCount)
