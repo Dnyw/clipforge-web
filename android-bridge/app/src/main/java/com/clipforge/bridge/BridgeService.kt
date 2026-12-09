@@ -89,6 +89,7 @@ private class LocalApiServer(private val runtime: LocalAiRuntime) : NanoHTTPD("1
                     when (session.uri) {
                         "/models/download" -> json(Response.Status.ACCEPTED, runtime.startDownload().put("ok", true))
                         "/models/load" -> json(Response.Status.ACCEPTED, runtime.startLoad().put("ok", true))
+                        "/models/backend" -> json(Response.Status.OK, runtime.setBackend(body.optString("mode", "vulkan")))
                         "/infer/start" -> {
                             val result = runtime.startInference(body.optString("prompt", ""))
                             json(if (result.optBoolean("ok")) Response.Status.ACCEPTED else Response.Status.CONFLICT, result)
