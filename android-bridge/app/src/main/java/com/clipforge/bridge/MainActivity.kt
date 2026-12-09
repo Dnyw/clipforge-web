@@ -100,7 +100,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(12)
         ).apply { topMargin = dp(8) })
         content.addView(downloadPercent)
-        content.addView(actionButton("Unduh Model Qwen (±398 MB)") {
+        content.addView(actionButton("Unduh Qwen3 4B Instruct (±2,5 GB)") {
             post("/models/download", JSONObject())
         }.also { downloadButton = it })
         content.addView(backendStatus)
@@ -122,7 +122,7 @@ class MainActivity : Activity() {
         })
         content.addView(errorStatus)
         content.addView(TextView(this).apply {
-            text = "Untuk S23 FE: coba GPU Vulkan terlebih dahulu, lalu muat ulang model. Jika gagal dimuat, aplikasi mencoba CPU. Bandingkan kecepatan hasil inferensi; Vulkan tidak selalu lebih cepat. File GGUF asli tidak dipindahkan atau dihapus."
+            text = "Model bawaan sekarang Qwen3 4B Instruct (±2,5 GB). Siapkan ruang kosong minimal 5 GB agar unduhan dan pemuatan aman. Untuk S23 FE: coba GPU Vulkan terlebih dahulu. Jika gagal dimuat, aplikasi mencoba CPU. Model Qwen 2.5 0.5B lama tidak dihapus. File GGUF eksternal asli tidak dipindahkan atau dihapus."
             textSize = 13f
             setTextColor(0xFF596579.toInt())
             setPadding(0, dp(18), 0, 0)
