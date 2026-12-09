@@ -4,10 +4,20 @@ on:
   push:
     branches:
       - '**'
+    paths-ignore:
+      - 'android-bridge/**'
+      - '.github/workflows/android-bridge.yml'
   pull_request:
     branches:
       - main
       - master
+    paths-ignore:
+      - 'android-bridge/**'
+      - '.github/workflows/android-bridge.yml'
+
+concurrency:
+  group: clipforge-web-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
