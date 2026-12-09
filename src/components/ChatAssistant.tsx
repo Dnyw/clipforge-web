@@ -66,12 +66,17 @@ export default function ChatAssistant({ onClose }: { onClose: () => void }) {
     setWaitingText('Mengirim prompt ke Qwen lokal…')
     activeRequest.current = true
     try {
-      const history = nextMessages.slice(-8).map(message => (message.role === 'user' ? 'Pengguna: ' : 'Asisten: ') + message.content).join('\n')
-      const prompt = 'Kamu adalah asisten AI lokal yang menjawab dalam Bahasa Indonesia. Jawab langsung, jelas, dan akurat. Jika tidak tahu, katakan tidak tahu.\n\n' + history + '\nAsisten:'
+      const messages = [
+        {
+          role: 'system',
+          content: 'Kamu adalah asisten AI lokal yang menjawab dalam Bahasa Indonesia. Jawab langsung, jelas, dan akurat. Ikuti seluruh instruksi pengguna. Jangan mengulang judul atau kerangka tanpa mengisi isinya. Jika diminta membuat ide editing, berikan detail konkret seperti timestamp, visual, narasi, dan teks layar. Jika tidak tahu, katakan tidak tahu.'
+        },
+        ...nextMessages.slice(-8).map(message => ({ role: message.role, content: message.content }))
+      ]
       const startResponse = await fetch(API + '/infer/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ messages }),
       })
       const started = await startResponse.json() as { ok?: boolean; requestId?: string; error?: string }
       if (!startResponse.ok || !started.ok || !started.requestId) throw new Error(started.error || 'Bridge menolak permintaan inferensi.')
