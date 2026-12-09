@@ -180,22 +180,26 @@ class LocalAiRuntime(context: Context) {
     }
 
     @Synchronized
-    fun infer(prompt: String): JSONObject {
+    fun infer(prompt: String): JSONObject = infer(listOf(ChatMessage("user", prompt)))
+
+    @Synchronized
+    fun infer(messages: List<ChatMessage>): JSONObject {
         val startedAt = SystemClock.elapsedRealtime()
         inferenceState = "running"
         inferenceStartedAtMs = System.currentTimeMillis()
         inferenceTokenCount = 0
         inferenceDurationMs = 0L
-        inferencePromptChars = prompt.length
+        inferencePromptChars = messages.sumOf { it.content.length }
         lastInferenceError = null
-        Log.i(TAG, "Inference started; promptChars=${prompt.length}")
+        Log.i(TAG, "Inference started; messageCount=${messages.size}; promptChars=${inferencePromptChars}")
 
         return try {
-            require(prompt.isNotBlank()) { "Prompt kosong" }
-            require(prompt.length <= 12000) { "Prompt terlalu panjang (maksimal 12.000 karakter)" }
+            require(messages.isNotEmpty()) { "Pesan kosong" }
+            require(messages.all { it.content.isNotBlank() }) { "Ada pesan kosong" }
+            require(inferencePromptChars <= 12000) { "Prompt terlalu panjang (maksimal 12.000 karakter)" }
             val active = engine ?: error("Model belum siap; jalankan Load model terlebih dahulu")
             val formatted = active.formatChat(
-                listOf(ChatMessage("user", prompt)),
+                messages,
                 enableThinking = false
             )
             val output = StringBuilder()
@@ -204,10 +208,10 @@ class LocalAiRuntime(context: Context) {
             val sampledTokens = active.completion(
                 formatted,
                 SamplingParams(
-                    nPredict = 64,
-                    temperature = 0.2f,
+                    nPredict = 256,
+                    temperature = 0.5f,
                     topK = 40,
-                    topP = 0.9f
+                    topP = 0.85f
                 ),
                 TokenCallback { token ->
                     output.append(token)
@@ -254,9 +258,13 @@ class LocalAiRuntime(context: Context) {
 
 
     /** Start inference without holding the HTTP connection open. Poll /infer/status for the result. */
-    fun startInference(prompt: String): JSONObject {
-        require(prompt.isNotBlank()) { "Prompt kosong" }
-        require(prompt.length <= 12000) { "Prompt terlalu panjang (maksimal 12.000 karakter)" }
+    fun startInference(prompt: String): JSONObject =
+        startInference(listOf(ChatMessage("user", prompt)))
+
+    fun startInference(messages: List<ChatMessage>): JSONObject {
+        require(messages.isNotEmpty()) { "Pesan kosong" }
+        require(messages.all { it.content.isNotBlank() }) { "Ada pesan kosong" }
+        require(messages.sumOf { it.content.length } <= 12000) { "Prompt terlalu panjang (maksimal 12.000 karakter)" }
         synchronized(inferenceJobLock) {
             if (inferenceState == "running" || inferenceState == "queued") {
                 return JSONObject()
@@ -268,12 +276,12 @@ class LocalAiRuntime(context: Context) {
             inferenceRequestId = requestId
             inferenceResult = null
             inferenceState = "queued"
-            inferencePromptChars = prompt.length
+            inferencePromptChars = messages.sumOf { it.content.length }
             inferenceTokenCount = 0
             inferenceDurationMs = 0L
             lastInferenceError = null
             inferenceExecutor.execute {
-                val result = infer(prompt)
+                val result = infer(messages)
                 inferenceResult = result
             }
             return JSONObject()
