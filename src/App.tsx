@@ -9,8 +9,9 @@ import {
   WavOutputFormat,
   Output,
 } from 'mediabunny'
-import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle, Settings2 } from 'lucide-react'
+import { Clapperboard, Upload, Scissors, Download, Sparkles, Smartphone, Film, Clock3, AlertCircle, Settings2, MessageCircle } from 'lucide-react'
 import EngineManager from './components/EngineManager'
+import ChatAssistant from './components/ChatAssistant'
 import { analyzeVideoLocally } from './engines/localAnalyzer'
 
 type SuggestedClip = { start: number; end: number; title: string; reason: string; hook: string; score?: number; category?: string }
@@ -281,6 +282,7 @@ export default function App() {
   const [logPanelMinimized, setLogPanelMinimized] = useState(false)
   const [activeEngine, setActiveEngine] = useState<'gemini' | 'local'>(() => localStorage.getItem('clipforge-active-engine') === 'local' ? 'local' : 'gemini')
   const [engineManagerOpen, setEngineManagerOpen] = useState(false)
+  const [chatOpen, setChatOpen] = useState(false)
 
   function changeEngine(engine: 'gemini' | 'local') {
     setActiveEngine(engine)
@@ -546,7 +548,7 @@ export default function App() {
   return <main className="shell">
     <header className="topbar">
       <div className="brand"><div className="brand-icon"><Clapperboard size={21}/></div><div><b>ClipForge</b><small>WEB STUDIO</small></div></div>
-      <button className="local-pill" onClick={() => setEngineManagerOpen(true)} style={{cursor:"pointer",background:"transparent",color:"inherit"}}><span/> AI ENGINE · {activeEngine === "local" ? "LOCAL" : "GEMINI"} <Settings2 size={13} style={{verticalAlign:"middle",marginLeft:5}}/></button>
+      <div style={{display:"flex",alignItems:"center",gap:8}}><button onClick={() => setChatOpen(true)} style={{border:"1px solid #a8ef6866",borderRadius:24,padding:"8px 11px",background:"#a8ef6815",color:"#c8f59e",fontSize:11,fontWeight:700,cursor:"pointer"}}><MessageCircle size={14} style={{verticalAlign:'middle',marginRight:5}}/> Chat Lokal</button><button className="local-pill" onClick={() => setEngineManagerOpen(true)} style={{cursor:"pointer",background:"transparent",color:"inherit"}}><span/> AI ENGINE · {activeEngine === "local" ? "LOCAL" : "GEMINI"} <Settings2 size={13} style={{verticalAlign:"middle",marginLeft:5}}/></button></div>
     </header>
 
     <section className="hero">
@@ -645,5 +647,6 @@ export default function App() {
     </div>
     <footer>CLIPFORGE WEB <span>•</span> Built for creators</footer>
     {engineManagerOpen && <EngineManager activeEngine={activeEngine} onEngineChange={changeEngine} onClose={() => setEngineManagerOpen(false)} />}
+    {chatOpen && <ChatAssistant onClose={() => setChatOpen(false)} />}
   </main>
 }
