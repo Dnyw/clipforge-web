@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var downloadProgress: ProgressBar
     private lateinit var downloadPercent: TextView
     private lateinit var loadStatus: TextView
+    private lateinit var backendStatus: TextView
     private lateinit var errorStatus: TextView
     private lateinit var startButton: Button
     private lateinit var downloadButton: Button
@@ -76,6 +77,7 @@ class MainActivity : Activity() {
         }
         downloadPercent = sectionText("0%")
         loadStatus = sectionText("Model belum dimuat ke RAM")
+        backendStatus = sectionText("Backend: belum dipilih")
         errorStatus = sectionText("")
         errorStatus.setTextColor(0xFFB3261E.toInt())
 
@@ -101,8 +103,15 @@ class MainActivity : Activity() {
         content.addView(actionButton("Unduh Model Qwen (±398 MB)") {
             post("/models/download", JSONObject())
         }.also { downloadButton = it })
+        content.addView(backendStatus)
+        content.addView(actionButton("Gunakan GPU Vulkan (Xclipse 920)") {
+            post("/models/backend", JSONObject().put("mode", "vulkan"))
+        })
+        content.addView(actionButton("Gunakan CPU (mode stabil)") {
+            post("/models/backend", JSONObject().put("mode", "cpu"))
+        })
         content.addView(loadStatus)
-        content.addView(actionButton("Muat Model ke RAM") {
+        content.addView(actionButton("Muat / Muat Ulang Model ke RAM") {
             post("/models/load", JSONObject())
         }.also { loadButton = it })
         content.addView(actionButton("Perbarui Status") { getStatus() })
@@ -113,7 +122,7 @@ class MainActivity : Activity() {
         })
         content.addView(errorStatus)
         content.addView(TextView(this).apply {
-            text = "Pilih file GGUF dari penyimpanan HP. File asli tidak dipindahkan atau dihapus; aplikasi hanya membuat salinan sementara di cache saat memuat model. Model unduhan lama tetap tersedia sebagai cadangan. Inferensi menggunakan CPU."
+            text = "Untuk S23 FE: coba GPU Vulkan terlebih dahulu, lalu muat ulang model. Jika gagal dimuat, aplikasi mencoba CPU. Bandingkan kecepatan hasil inferensi; Vulkan tidak selalu lebih cepat. File GGUF asli tidak dipindahkan atau dihapus."
             textSize = 13f
             setTextColor(0xFF596579.toInt())
             setPadding(0, dp(18), 0, 0)
@@ -277,6 +286,14 @@ class MainActivity : Activity() {
             else -> "0%"
         }
 
+        val selectedBackend = data.optString("computeBackend", "vulkan").uppercase(Locale.US)
+        val activeBackend = data.optString("activeBackend", "belum aktif")
+        backendStatus.text = "Backend pilihan: $selectedBackend  •  Backend aktif: $activeBackend"
+        val perf = data.optJSONObject("lastPerf")
+        if (perf != null) {
+            val speed = perf.optDouble("generationTokensPerSecond", 0.0)
+            backendStatus.text = "${backendStatus.text}\nKecepatan terakhir: ${String.format(Locale.US, "%.2f", speed)} token/detik"
+        }
         val loading = data.optString("loadState", "not_loaded")
         loadStatus.text = when (loading) {
             "loading" -> "Model: SEDANG DIMUAT KE RAM…"
