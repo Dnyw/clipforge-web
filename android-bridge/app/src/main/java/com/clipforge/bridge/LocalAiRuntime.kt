@@ -116,9 +116,9 @@ class LocalAiRuntime(context: Context) {
         synchronized(lock) {
             if (loadState == "loading") return status()
             val selectedUriString = modelPreferences.getString("selected_model_uri", null)
+            val backendMode = backendPreferences.getString("compute_backend", "vulkan") ?: "vulkan"
             if (engine != null && loadState == "ready" && loadedModelUri == selectedUriString && loadedBackendMode == backendMode) return status()
             val selectedUri = selectedUriString?.let(Uri::parse)
-            val backendMode = backendPreferences.getString("compute_backend", "vulkan") ?: "vulkan"
             if (selectedUri == null && (!modelFile.exists() || modelFile.length() < MIN_MODEL_BYTES)) {
                 lastError = "Pilih file GGUF atau unduh model terlebih dahulu"
                 loadState = "failed"
