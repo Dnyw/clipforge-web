@@ -208,7 +208,7 @@ class LocalAiRuntime(context: Context) {
             val sampledTokens = active.completion(
                 formatted,
                 SamplingParams(
-                    nPredict = 256,
+                    nPredict = 512,
                     temperature = 0.5f,
                     topK = 40,
                     topP = 0.85f
@@ -239,7 +239,7 @@ class LocalAiRuntime(context: Context) {
             Log.i(TAG, "Inference completed; sampledTokens=$sampledTokens durationMs=$inferenceDurationMs perf=$lastPerfReport")
             JSONObject()
                 .put("ok", true)
-                .put("engine", "qwen2.5-0.5b-instruct-q4_k_m")
+                .put("engine", "qwen3-4b-instruct-2507-q4_k_m")
                 .put("text", answer)
                 .put("tokens", sampledTokens)
                 .put("durationMs", inferenceDurationMs)
@@ -371,10 +371,10 @@ class LocalAiRuntime(context: Context) {
 
     companion object {
         private const val TAG = "ClipForgeInference"
-        private const val MODEL_FILENAME = "Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
-        private const val MODEL_DISPLAY_NAME = "Qwen 2.5 0.5B Instruct (Q4_K_M)"
+        private const val MODEL_FILENAME = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+        private const val MODEL_DISPLAY_NAME = "Qwen3 4B Instruct 2507 (Q4_K_M)"
         private const val MODEL_URL =
-            "https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
+            "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
         private const val MIN_MODEL_BYTES = 100L * 1024L * 1024L
     }
 }
