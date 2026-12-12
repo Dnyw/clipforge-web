@@ -1,0 +1,80 @@
+name: Deploy Chat Lokal Preview
+
+on:
+  push:
+    branches:
+      - feature/android-local-llm-runtime
+    paths:
+      - 'src/**'
+      - 'index.html'
+      - 'public/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'tsconfig*.json'
+      - '.github/workflows/chat-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: clipforge-chat-preview
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main site
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main-src
+
+      - name: Checkout Chat Lokal branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/android-local-llm-runtime
+          path: preview-src
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build existing main site
+        working-directory: main-src
+        run: |
+          npm install
+          npm run build
+
+      - name: Build Chat Lokal preview
+        working-directory: preview-src
+        run: |
+          npm install
+          npm run build -- --base=/clipforge-web/preview/
+
+      - name: Combine main site and preview
+        run: |
+          mkdir -p site/preview
+          cp -a main-src/dist/. site/
+          cp -a preview-src/dist/. site/preview/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
