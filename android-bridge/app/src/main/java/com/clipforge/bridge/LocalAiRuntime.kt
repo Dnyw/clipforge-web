@@ -145,6 +145,10 @@ class LocalAiRuntime(context: Context) {
                     }
                     candidate = LlamaEngine()
                     // S23 FE/Xclipse 920: try Vulkan offload first; CPU remains selectable.
+                    // llama.cpp's common_params keeps mmap enabled by default, so GGUF
+                    // weights are file-backed rather than eagerly copied into a full RAM buffer.
+                    // Quantize both KV-cache sides to Q8_0 and cap batch sizes to reduce
+                    // working memory; flash attention is required for quantized V cache.
                     // Vulkan is not guaranteed to be faster on every mobile GPU.
                     val bigCores = LlamaEngine.detectBigCoreCount()
                     Log.i(TAG, "Loading model; backendMode=$backendMode bigCores=$bigCores; system=${LlamaEngine.systemInfo()}")
@@ -152,15 +156,28 @@ class LocalAiRuntime(context: Context) {
                         candidate.load(
                             path = loadFile.absolutePath,
                             nGpuLayers = if (backendMode == "vulkan") 99 else 0,
-                            nCtx = if (backendMode == "vulkan") 1536 else 2048,
-                            nThreads = 0
+                            nCtx = 2048,
+                            nThreads = 0,
+                            kvCacheType = "q8_0",
+                            flashAttn = "on",
+                            nBatch = 256,
+                            nUbatch = 128
                         )
                     } catch (gpuError: Exception) {
                         if (backendMode != "vulkan") throw gpuError
                         Log.w(TAG, "Vulkan load failed; retrying on CPU", gpuError)
                         candidate.runCatching { free() }
                         candidate = LlamaEngine()
-                        candidate.load(path = loadFile.absolutePath, nGpuLayers = 0, nCtx = 2048, nThreads = 0)
+                        candidate.load(
+                            path = loadFile.absolutePath,
+                            nGpuLayers = 0,
+                            nCtx = 2048,
+                            nThreads = 0,
+                            kvCacheType = "q8_0",
+                            flashAttn = "on",
+                            nBatch = 256,
+                            nUbatch = 128
+                        )
                         backendPreferences.edit().putString("compute_backend", "cpu").apply()
                     }
                     Log.i(TAG, "Model loaded; activeBackend=${candidate.activeBackend()}; backends=${candidate.availableBackends()}")
